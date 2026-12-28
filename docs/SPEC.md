@@ -1025,7 +1025,7 @@ AND substr(ts,12,2) = hour
 .app
   header.topbar
     .brand（图标 + 标题 + statusLine）
-    .top-actions（暂停采集 / 开机自启 / 数据目录 / 退出）
+    .top-actions（设置 / 退出；暂停采集、开机自启、数据目录移入设置视图）
   section.hero
     .hero-main（rangeLabel / heroValue / heroSub）
     .seg（24 小时 / 7 天 / 30 天）

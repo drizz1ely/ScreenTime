@@ -17,9 +17,6 @@
       </div>
     </div>
     <div class="top-actions">
-      <button id="pauseBtn" class="chip">暂停采集</button>
-      <button id="autostartBtn" class="chip">开机自启</button>
-      <button id="dataBtn" class="chip">数据目录</button>
       <button id="settingsBtn" class="chip">设置</button>
       <button id="quitBtn" class="chip danger">退出</button>
     </div>
@@ -134,17 +131,34 @@
       <aside class="settings-nav">
         <button id="backBtn" class="back-btn">← 返回面板</button>
         <nav id="settingsNav" aria-label="设置分区">
-          <button class="nav-item active" data-section="capture">采集</button>
+          <button class="nav-item active" data-section="general">通用</button>
+          <button class="nav-item" data-section="capture">采集与通知</button>
           <button class="nav-item" data-section="data">数据</button>
-          <button class="nav-item" data-section="rules">应用规则</button>
-          <button class="nav-item" data-section="categories">分类</button>
+          <button class="nav-item" data-section="apps">应用管理</button>
           <button class="nav-item" data-section="about">关于</button>
         </nav>
       </aside>
       <section class="settings-content" aria-live="polite">
-        <h2 id="settingsTitle">采集</h2>
+        <h2 id="settingsTitle">通用</h2>
 
-        <div class="settings-section" data-section="capture">
+        <div class="settings-section" data-section="general">
+          <div class="group-card">
+            <div class="setting-row">
+              <div class="setting-label"><b>采集状态</b><span id="collectorStatus">—</span></div>
+              <span id="collectorDot" class="status-dot"></span>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>暂停采集</b><span>暂停期间不计时，休息时间不会计入；暂停时主面板顶部也会提供快捷恢复按钮。</span></div>
+              <button id="pauseBtn" class="btn">暂停采集</button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>开机自启</b><span>登录 Windows 后自动在托盘启动（仅写入一个启动项）。</span></div>
+              <button id="autostartSwitch" class="switch" role="switch" aria-checked="false" aria-label="开机自启"><i></i></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section hidden" data-section="capture">
           <div class="group-card">
             <div class="setting-row">
               <div class="setting-label"><b>采集窗口标题</b><span>默认关闭；开启后只在本机 sessions 表保存窗口标题，用于会话明细与导出，不联网。</span></div>
@@ -154,15 +168,12 @@
               <div class="setting-label"><b>暂停通知采集</b><span>停止读取系统通知库，历史通知保留；不影响时长统计。</span></div>
               <button id="notifPauseSwitch" class="switch" role="switch" aria-checked="false" aria-label="暂停通知采集"><i></i></button>
             </div>
-            <div class="setting-row">
-              <div class="setting-label"><b>采集状态</b><span id="collectorStatus">—</span></div>
-              <span id="collectorDot" class="status-dot"></span>
-            </div>
           </div>
         </div>
 
         <div class="settings-section hidden" data-section="data">
           <div class="group-card">
+            <div class="card-subtitle">存储与导出</div>
             <div class="setting-row">
               <div class="setting-label"><b>数据保留期</b><span>0 = 永久保留；可设 ≥30 天，修改后立即清理一次。清理 usage_minute / active_minute / sessions / notifications。</span></div>
               <div class="inline-form">
@@ -172,12 +183,6 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="setting-label"><b>立即清理</b><span>按当前保留期立即删除旧数据；导出与备份文件不受影响。</span></div>
-              <button id="pruneBtn" class="btn danger">立即清理</button>
-            </div>
-          </div>
-          <div class="group-card">
-            <div class="setting-row">
               <div class="setting-label"><b>导出全部历史</b><span>生成 summary.csv、sessions.csv、export.json；按当前规则映射后的口径，通知不导出。</span></div>
               <button id="exportBtn" class="btn primary">导出…</button>
             </div>
@@ -186,65 +191,80 @@
               <button id="backupBtn" class="btn">备份…</button>
             </div>
             <div class="setting-row">
+              <div class="setting-label"><b>数据目录</b><span id="dataDirPath">—</span></div>
+              <button id="openDataDirBtn" class="btn">打开数据目录</button>
+            </div>
+          </div>
+          <div class="group-card">
+            <div class="card-subtitle danger">危险操作</div>
+            <div class="setting-row">
+              <div class="setting-label"><b>立即清理</b><span>按当前保留期立即删除旧数据；导出与备份文件不受影响。</span></div>
+              <button id="pruneBtn" class="btn danger">立即清理</button>
+            </div>
+            <div class="setting-row">
               <div class="setting-label"><b>恢复备份</b><span>校验并覆盖当前数据；恢复前会自动备份当前库，完成后重启应用。</span></div>
               <button id="restoreBtn" class="btn danger">恢复…</button>
             </div>
           </div>
         </div>
 
-        <div class="settings-section hidden" data-section="rules">
-          <div class="group-card form-card">
-            <div class="card-subtitle">新建规则</div>
-            <div class="form-grid">
-              <label class="field"><span>类型</span>
-                <select id="ruleKind" class="input">
-                  <option value="ignore">忽略应用（不显示、不统计）</option>
-                  <option value="allow_bg">允许后台统计</option>
-                  <option value="category">改分类</option>
-                  <option value="rename">改名</option>
-                  <option value="merge">合并到…</option>
-                </select>
-              </label>
-              <label class="field"><span>应用 exe 名</span>
-                <input id="rulePattern" class="input" list="knownApps" placeholder="如 chrome.exe" autocomplete="off">
-                <datalist id="knownApps"></datalist>
-              </label>
-              <label class="field" id="ruleValueField"><span id="ruleValueLabel">值</span>
-                <select id="ruleValueSelect" class="input hidden"></select>
-                <input id="ruleValueInput" class="input hidden" placeholder="">
-              </label>
+        <div class="settings-section hidden" data-section="apps">
+          <div class="sub-tabs" role="tablist" aria-label="应用管理">
+            <button class="sub-tab active" data-apps-tab="rules" role="tab" aria-selected="true">应用规则</button>
+            <button class="sub-tab" data-apps-tab="categories" role="tab" aria-selected="false">分类</button>
+          </div>
+          <div id="appsRulesPane" class="apps-pane">
+            <div class="group-card form-card">
+              <div class="card-subtitle">新建规则</div>
+              <div class="form-grid">
+                <label class="field"><span>类型</span>
+                  <select id="ruleKind" class="input">
+                    <option value="ignore">忽略应用（不显示、不统计）</option>
+                    <option value="allow_bg">允许后台统计</option>
+                    <option value="category">改分类</option>
+                    <option value="rename">改名</option>
+                    <option value="merge">合并到…</option>
+                  </select>
+                </label>
+                <label class="field"><span>应用 exe 名</span>
+                  <input id="rulePattern" class="input" list="knownApps" placeholder="如 chrome.exe" autocomplete="off">
+                  <datalist id="knownApps"></datalist>
+                </label>
+                <label class="field" id="ruleValueField"><span id="ruleValueLabel">值</span>
+                  <select id="ruleValueSelect" class="input hidden"></select>
+                  <input id="ruleValueInput" class="input hidden" placeholder="">
+                </label>
+              </div>
+              <p id="ruleError" class="form-error hidden" role="alert"></p>
+              <div class="form-actions"><button id="saveRuleBtn" class="btn primary">保存规则</button></div>
             </div>
-            <p id="ruleError" class="form-error hidden" role="alert"></p>
-            <div class="form-actions"><button id="saveRuleBtn" class="btn primary">保存规则</button></div>
-          </div>
-          <div class="group-card">
-            <div class="card-subtitle">已有规则</div>
-            <div id="rulesList" class="manage-list"></div>
-          </div>
-        </div>
-
-        <div class="settings-section hidden" data-section="categories">
-          <div class="group-card">
-            <div class="card-subtitle">内置分类（固定不可改）</div>
-            <div id="builtinCats" class="cat-list"></div>
-          </div>
-          <div class="group-card form-card">
-            <div class="card-subtitle">自定义分类</div>
-            <div id="customCats" class="cat-list"></div>
-            <div class="inline-form cat-form">
-              <input id="catName" class="input" maxlength="20" placeholder="分类名称">
-              <input id="catColor" class="color-input" type="color" value="#5856d6" aria-label="分类颜色">
-              <button id="saveCatBtn" class="btn primary">保存分类</button>
-              <button id="cancelCatBtn" class="btn hidden">取消编辑</button>
+            <div class="group-card">
+              <div class="card-subtitle">已有规则</div>
+              <div id="rulesList" class="manage-list"></div>
             </div>
-            <p id="catError" class="form-error hidden" role="alert"></p>
+          </div>
+          <div id="appsCategoriesPane" class="apps-pane hidden">
+            <div class="group-card">
+              <div class="card-subtitle">内置分类（固定不可改）</div>
+              <div id="builtinCats" class="cat-list"></div>
+            </div>
+            <div class="group-card form-card">
+              <div class="card-subtitle">自定义分类</div>
+              <div id="customCats" class="cat-list"></div>
+              <div class="inline-form cat-form">
+                <input id="catName" class="input" maxlength="20" placeholder="分类名称">
+                <input id="catColor" class="color-input" type="color" value="#5856d6" aria-label="分类颜色">
+                <button id="saveCatBtn" class="btn primary">保存分类</button>
+                <button id="cancelCatBtn" class="btn hidden">取消编辑</button>
+              </div>
+              <p id="catError" class="form-error hidden" role="alert"></p>
+            </div>
           </div>
         </div>
 
         <div class="settings-section hidden" data-section="about">
           <div class="group-card">
             <div class="setting-row"><div class="setting-label"><b>版本</b><span id="aboutVersion">—</span></div></div>
-            <div class="setting-row"><div class="setting-label"><b>数据目录</b><span id="aboutDataDir">—</span></div><button id="aboutOpenDataBtn" class="btn">打开</button></div>
             <div class="setting-row"><div class="setting-label"><b>隐私</b><span>所有数据仅保存在本机 SQLite；不联网、无遥测、无账号；窗口标题默认不采集。</span></div></div>
           </div>
         </div>

@@ -69,6 +69,7 @@
 }
 
 * { box-sizing: border-box; }
+html { scrollbar-gutter: stable; }
 html, body {
   margin: 0; padding: 0; min-height: 100%;
   background: var(--bg); color: var(--text);
@@ -76,6 +77,7 @@ html, body {
   font-size: 14px; line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
+#panelContent { display: flex; flex-direction: column; gap: 16px; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -339,13 +341,26 @@ select.input { min-width: 170px; }
 }
 .btn:hover { background: var(--surface-2); }
 .btn:active { transform: scale(0.97); }
-.btn.primary { background: var(--primary); color: var(--on-primary); border-color: transparent; }
-.btn.primary:hover { background: var(--primary-strong); }
+.btn.primary, .btn.on { background: var(--primary); color: var(--on-primary); border-color: transparent; }
+.btn.primary:hover, .btn.on:hover { background: var(--primary-strong); }
 .btn.danger { color: var(--danger-ink); }
 .btn.small { padding: 5px 10px; font-size: 12px; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .card-subtitle { font-size: 13px; font-weight: 600; padding: 14px 18px 0; color: var(--text-2); }
+.card-subtitle.danger { color: var(--danger-ink); }
 .form-card { padding-bottom: 14px; }
+.sub-tabs {
+  display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 14px;
+  background: var(--surface-2); border-radius: 999px;
+}
+.sub-tab {
+  border: 0; background: transparent; color: var(--text-2); font-size: 13px;
+  padding: 6px 14px; border-radius: 999px;
+  transition: background var(--motion-surface), color var(--motion-surface);
+}
+.sub-tab:hover { color: var(--text); }
+.sub-tab.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); }
+.apps-pane { display: flex; flex-direction: column; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; padding: 12px 18px 0; }
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field > span { font-size: 12px; color: var(--text-2); }

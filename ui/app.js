@@ -11,7 +11,8 @@ const state = {
   iconTries: new Map(),
   settings: null,
   view: "panel",
-  settingsSection: "capture",
+  settingsSection: "general",
+  appsTab: "rules",
   manage: null,
   editingCatId: null,
   loadedOnce: false,
@@ -28,10 +29,10 @@ const KIND_LABEL = {
 };
 
 const SECTION_TITLE = {
-  capture: "采集",
+  general: "通用",
+  capture: "采集与通知",
   data: "数据",
-  rules: "应用规则",
-  categories: "分类",
+  apps: "应用管理",
   about: "关于",
 };
 
@@ -508,8 +509,7 @@ async function loadSettings() {
     const s = state.settings;
     $("pauseBtn").textContent = s.paused ? "恢复采集" : "暂停采集";
     $("pauseBtn").classList.toggle("on", s.paused);
-    $("autostartBtn").textContent = s.autostart ? "开机自启：开" : "开机自启：关";
-    $("autostartBtn").classList.toggle("on", s.autostart);
+    $("autostartSwitch").setAttribute("aria-checked", s.autostart ? "true" : "false");
 
     $("titleCaptureSwitch").setAttribute("aria-checked", s.title_capture ? "true" : "false");
     $("notifPauseSwitch").setAttribute("aria-checked", s.notif_paused ? "true" : "false");
@@ -518,7 +518,7 @@ async function loadSettings() {
     const ri = $("retentionInput");
     if (document.activeElement !== ri) ri.value = String(s.retention_days || 0);
     $("aboutVersion").textContent = s.version || "—";
-    $("aboutDataDir").textContent = s.data_dir || "—";
+    $("dataDirPath").textContent = s.data_dir || "—";
     renderNotice();
   } catch (e) {
     /* ignore */
@@ -548,9 +548,21 @@ function setSettingsSection(section) {
   document.querySelectorAll(".settings-section").forEach((el) => {
     el.classList.toggle("hidden", el.dataset.section !== section);
   });
-  if (section === "rules" || section === "categories") {
+  if (section === "apps") {
+    setAppsTab(state.appsTab);
     loadManageData();
   }
+}
+
+function setAppsTab(tab) {
+  state.appsTab = tab === "categories" ? "categories" : "rules";
+  document.querySelectorAll("[data-apps-tab]").forEach((b) => {
+    const active = b.dataset.appsTab === state.appsTab;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  $("appsRulesPane").classList.toggle("hidden", state.appsTab !== "rules");
+  $("appsCategoriesPane").classList.toggle("hidden", state.appsTab !== "categories");
 }
 
 async function loadManageData() {
@@ -928,7 +940,7 @@ function bindSettingsEvents() {
     $("saveCatBtn").textContent = "保存分类";
     showFormError("catError", "");
   });
-  $("aboutOpenDataBtn").addEventListener("click", async () => {
+  $("openDataDirBtn").addEventListener("click", async () => {
     if (!invoke) return;
     try {
       await invoke("open_data_dir");
@@ -954,24 +966,16 @@ document.addEventListener("DOMContentLoaded", () => {
     togglePause(next);
   });
 
-  $("autostartBtn").addEventListener("click", async () => {
+  $("autostartSwitch").addEventListener("click", async () => {
     if (!invoke) return;
-    const next = !(state.settings && state.settings.autostart);
+    const next = $("autostartSwitch").getAttribute("aria-checked") !== "true";
     try {
       await invoke("set_autostart", { enabled: next });
       await loadSettings();
       toast(next ? "已开启开机自启（仅写入一个启动项）" : "已关闭开机自启");
     } catch (e) {
       toast("操作失败：" + errorText(e).slice(0, 60));
-    }
-  });
-
-  $("dataBtn").addEventListener("click", async () => {
-    if (!invoke) return;
-    try {
-      await invoke("open_data_dir");
-    } catch (e) {
-      toast("无法打开目录");
+      loadSettings();
     }
   });
 
@@ -981,6 +985,9 @@ document.addEventListener("DOMContentLoaded", () => {
   $("backBtn").addEventListener("click", () => switchView("panel"));
   document.querySelectorAll("#settingsNav .nav-item").forEach((btn) => {
     btn.addEventListener("click", () => setSettingsSection(btn.dataset.section));
+  });
+  document.querySelectorAll("[data-apps-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setAppsTab(btn.dataset.appsTab));
   });
   bindSettingsEvents();
 
