@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="430" viewBox="0 0 1200 430" role="img" aria-labelledby="archTitle archDesc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
   <title id="archTitle">ScreenTime 架构：数据留在本机</title>
-  <desc id="archDesc">Win32 采集前台窗口、进程、空闲时间和通知库，写入本机 SQLite，再由 Tauri IPC 提供给 WebView2 面板。全程不联网、不上传。</desc>
+  <desc id="archDesc">Win32 事件驱动采集前台窗口、进程、空闲时间和通知库，经 writer 线程写入本机 SQLite，再由 Tauri IPC 提供给 WebView2 面板。全程不联网、不上传。</desc>
 
   <rect width="1200" height="430" rx="28" fill="#F7F7FB"/>
   <rect x="0.5" y="0.5" width="1199" height="429" rx="27.5" fill="none" stroke="#E6E6EE"/>
@@ -43,7 +43,7 @@
     <text x="360" y="196" font-size="21" font-weight="700" fill="#1C1C1E">Rust 采集器</text>
 
     <circle cx="365" cy="225" r="4" fill="#5856D6"/>
-    <text x="377" y="230" font-size="17" fill="#3A3A3C">1 秒采样</text>
+    <text x="377" y="230" font-size="17" fill="#3A3A3C">事件驱动采集</text>
 
     <circle cx="365" cy="253" r="4" fill="#5856D6"/>
     <text x="377" y="258" font-size="17" fill="#3A3A3C">按进程名合并</text>
@@ -54,7 +54,7 @@
     <circle cx="365" cy="309" r="4" fill="#FF9F0A"/>
     <text x="377" y="314" font-size="17" fill="#3A3A3C">只读通知库</text>
 
-    <text x="360" y="337" font-size="14" fill="#9A9AA0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">collector + notifier</text>
+    <text x="360" y="337" font-size="14" fill="#9A9AA0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">collector + writer + notifier</text>
   </g>
 
   <g id="arrow-2" stroke="#B9B7EA" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
@@ -66,12 +66,13 @@
     <rect x="604" y="164" width="212" height="184" rx="18" fill="#FFFFFF" stroke="#E8E8EF"/>
     <text x="624" y="196" font-size="21" font-weight="700" fill="#1C1C1E">SQLite</text>
 
-    <text x="624" y="230" font-size="16" fill="#3A3A3C" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">usage_minute</text>
-    <text x="624" y="256" font-size="16" fill="#3A3A3C" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">active_minute</text>
-    <text x="624" y="282" font-size="16" fill="#3A3A3C" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">notifications</text>
-    <text x="624" y="308" font-size="16" fill="#3A3A3C" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">app_meta</text>
+    <text x="624" y="222" font-size="15" fill="#3A3A3C" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">usage_minute</text>
+    <text x="624" y="246" font-size="15" fill="#3A3A3C" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">active_minute</text>
+    <text x="624" y="270" font-size="15" fill="#3A3A3C" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">notifications</text>
+    <text x="624" y="294" font-size="15" fill="#3A3A3C" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">sessions</text>
+    <text x="624" y="318" font-size="15" fill="#3A3A3C" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">app_rules</text>
 
-    <text x="624" y="337" font-size="14" fill="#9A9AA0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">WAL · 本机文件</text>
+    <text x="624" y="339" font-size="13" fill="#9A9AA0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">WAL · 本机文件</text>
   </g>
 
   <g id="arrow-3" stroke="#B9B7EA" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
@@ -90,7 +91,7 @@
     <text x="889" y="258" font-size="17" fill="#3A3A3C">应用明细</text>
 
     <circle cx="877" cy="281" r="4" fill="#32ADE6"/>
-    <text x="889" y="286" font-size="17" fill="#3A3A3C">系统状态</text>
+    <text x="889" y="286" font-size="17" fill="#3A3A3C">设置与规则</text>
 
     <circle cx="877" cy="309" r="4" fill="#34C759"/>
     <text x="889" y="314" font-size="17" fill="#3A3A3C">本地建议</text>

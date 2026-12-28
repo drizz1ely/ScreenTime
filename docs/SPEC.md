@@ -1333,6 +1333,15 @@ Delete "$DESKTOP\ScreenTime.lnk"
 
 验收目标：所有项为 0。
 
+### 13.7 便携版
+
+- 由 `tools/package-portable.ps1 -Version <ver>` 生成 `dist/ScreenTime_<ver>_x64-portable.zip`。
+- zip 内为 `ScreenTime/` 目录：`ScreenTime.exe`、`README.md`、`LICENSE`；不含安装器、卸载器、快捷方式或源码。
+- 运行数据仍写入 `%LOCALAPPDATA%\ScreenTimeData`（与安装版共用）；删除便携目录不会删除数据。
+- 与安装版共用单实例锁和同一份数据目录；同一时间只运行一个实例，建议二选一使用。
+- 保留开机自启开关（写入当前 exe 路径到 HKCU Run）；移动文件夹后需重新开启。
+- 移除方式：先退出托盘、关闭开机自启，再删除 `ScreenTime/` 文件夹。
+
 ---
 
 ## 14. 图标与资源

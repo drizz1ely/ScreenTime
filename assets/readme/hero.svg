@@ -26,7 +26,7 @@
       <text x="264" y="304" font-size="15" fill="#6E6E73" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">SQLite</text>
       <rect x="354" y="282" width="86" height="34" rx="17" fill="#FFFFFF" stroke="#E3E3EA"/>
       <text x="372" y="304" font-size="15" fill="#6E6E73">不联网</text>
-      <text x="64" y="341" font-size="13" fill="#9A9AA0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">MIT License · v1.0.0</text>
+      <text x="64" y="341" font-size="13" fill="#9A9AA0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">MIT License · v1.0.2</text>
     </g>
   </g>
 
