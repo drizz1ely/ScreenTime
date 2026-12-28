@@ -104,7 +104,7 @@ ScreenTime/
   LICENSE
   assets/readme/               README 视觉素材
   docs/
-    DESIGN.md                  完整设计与复刻方案
+    SPEC.md                    完整设计与复刻方案
   ui/                          面板前端
   src-tauri/
     src/                       采集、数据库、IPC、托盘、清理
@@ -132,7 +132,7 @@ ScreenTime/
 
 ## 设计文档
 
-完整架构、采集算法、数据库结构、IPC 契约、UI 规范、安装卸载流程和复刻清单见 [docs/DESIGN.md](docs/DESIGN.md)。
+完整架构、采集算法、数据库结构、IPC 契约、UI 规范、安装卸载流程和复刻清单见 [docs/SPEC.md](docs/SPEC.md)。
 
 ## License
 
