@@ -322,7 +322,7 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
 
     let today_bucket = buckets.iter().find(|b| b.current).cloned().map(|b| bucket_json(&b));
     let today_fg = if is_hour {
-        buckets.iter().find(|b| b.current).map(|b| b.fg).unwrap_or(0.0)
+        hour_usage.values().map(|(fg, _, _)| *fg).sum()
     } else {
         day_usage.get(&today_s).map(|u| u.0).unwrap_or(0.0)
     };
@@ -603,6 +603,20 @@ mod tests {
         assert_eq!(apps[0]["app"], "b.exe");
         assert_eq!(apps[0]["fg"], 90.0);
         assert_eq!(v["metrics"]["fg"], 90.0);
+    }
+
+    #[test]
+    fn today_fg_sums_all_hours_of_today() {
+        let conn = memory_conn();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO usage_minute VALUES(?1,?2,'a.exe',30,0,1),(?3,?2,'a.exe',60,0,1)",
+            params![format!("{today} 10:00"), today, format!("{today} 11:00")],
+        )
+        .unwrap();
+        let v = build(&conn, "today", None).unwrap();
+        assert_eq!(v["today_fg"], 90.0);
+        assert_eq!(v["today_fg_text"], "1 分钟");
     }
 
     #[test]
