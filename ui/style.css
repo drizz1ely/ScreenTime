@@ -310,6 +310,9 @@ h1 { font-family: var(--font-display); font-size: 20px; font-weight: 700; margin
 .setting-label { min-width: 0; }
 .setting-label b { display: block; font-size: 14px; font-weight: 600; }
 .setting-label span { display: block; font-size: 12px; color: var(--text-2); margin-top: 3px; line-height: 1.5; }
+.setting-label .collector-line { display: inline-flex; align-items: center; gap: 6px; }
+.setting-label .collector-line > span { display: inline; margin-top: 0; }
+.setting-label .collector-line .status-dot { width: 8px; height: 8px; }
 .switch {
   width: 46px; height: 28px; border-radius: 999px; border: 0; background: var(--surface-2);
   position: relative; flex: none; padding: 0; transition: background var(--motion-hover);

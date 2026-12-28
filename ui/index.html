@@ -18,7 +18,6 @@
     </div>
     <div class="top-actions">
       <button id="settingsBtn" class="chip">设置</button>
-      <button id="quitBtn" class="chip danger">退出</button>
     </div>
   </header>
 
@@ -144,12 +143,11 @@
         <div class="settings-section" data-section="general">
           <div class="group-card">
             <div class="setting-row">
-              <div class="setting-label"><b>采集状态</b><span id="collectorStatus">—</span></div>
-              <span id="collectorDot" class="status-dot"></span>
-            </div>
-            <div class="setting-row">
-              <div class="setting-label"><b>暂停采集</b><span>暂停期间不计时，休息时间不会计入；暂停时主面板顶部也会提供快捷恢复按钮。</span></div>
-              <button id="pauseBtn" class="btn">暂停采集</button>
+              <div class="setting-label">
+                <b>采集状态</b>
+                <span class="collector-line"><i id="collectorDot" class="status-dot"></i><span id="collectorStatus">—</span><span>·</span><span id="captureStateText">采集中</span></span>
+              </div>
+              <button id="pauseSwitch" class="switch" role="switch" aria-checked="true" aria-label="采集状态"><i></i></button>
             </div>
             <div class="setting-row">
               <div class="setting-label"><b>开机自启</b><span>登录 Windows 后自动在托盘启动（仅写入一个启动项）。</span></div>

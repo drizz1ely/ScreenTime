@@ -507,8 +507,8 @@ async function loadSettings() {
   try {
     state.settings = await invoke("get_settings");
     const s = state.settings;
-    $("pauseBtn").textContent = s.paused ? "恢复采集" : "暂停采集";
-    $("pauseBtn").classList.toggle("on", s.paused);
+    $("pauseSwitch").setAttribute("aria-checked", s.paused ? "false" : "true");
+    $("captureStateText").textContent = s.paused ? "已暂停" : "采集中";
     $("autostartSwitch").setAttribute("aria-checked", s.autostart ? "true" : "false");
 
     $("titleCaptureSwitch").setAttribute("aria-checked", s.title_capture ? "true" : "false");
@@ -960,10 +960,10 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  $("pauseBtn").addEventListener("click", () => {
+  $("pauseSwitch").addEventListener("click", () => {
     if (!invoke) return;
-    const next = !(state.settings && state.settings.paused);
-    togglePause(next);
+    const captureOn = $("pauseSwitch").getAttribute("aria-checked") === "true";
+    togglePause(captureOn);
   });
 
   $("autostartSwitch").addEventListener("click", async () => {
@@ -990,15 +990,6 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.addEventListener("click", () => setAppsTab(btn.dataset.appsTab));
   });
   bindSettingsEvents();
-
-  $("quitBtn").addEventListener("click", async () => {
-    if (!invoke) return;
-    try {
-      await invoke("quit_app");
-    } catch (e) {
-      /* ignore */
-    }
-  });
 
   let mainTimer = null;
   let sysTimer = null;
