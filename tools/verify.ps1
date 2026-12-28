@@ -103,3 +103,21 @@ $installDirs = @(
 foreach ($inst in $installDirs) {
     if (Test-Path $inst) { Write-Host "残留: $inst" } else { Write-Host "$inst : 不存在" }
 }
+
+Write-Host '=== 9. v2 schema / 备份目录 ==='
+$dbPath = Join-Path $env:LOCALAPPDATA 'ScreenTimeData\screentime.db'
+if (Test-Path $dbPath) {
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        python -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print("user_version:", c.execute("PRAGMA user_version").fetchone()[0]); print("tables:", ",".join(r[0] for r in c.execute("select name from sqlite_master where type=''table'' order by name")))' $dbPath
+    } else {
+        Write-Host 'python 不可用，跳过 schema 检查'
+    }
+} else {
+    Write-Host 'screentime.db: 不存在'
+}
+$backupsDir = Join-Path $env:LOCALAPPDATA 'ScreenTimeData\backups'
+if (Test-Path $backupsDir) {
+    Get-ChildItem $backupsDir | Select-Object Name, Length | Format-Table -AutoSize
+} else {
+    Write-Host 'backups: 不存在'
+}

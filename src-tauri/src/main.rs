@@ -7,13 +7,17 @@ mod cleanup;
 mod collector;
 mod dash;
 mod db;
+mod export;
 mod icons;
 mod notifier;
 mod paths;
+mod rules;
 mod win;
+mod writer;
 
+use rules::Rules;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -21,8 +25,11 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager};
 
 pub struct Shared {
-    pub db: Mutex<rusqlite::Connection>,
+    pub writer: writer::Writer,
+    pub rules: RwLock<rules::Rules>,
     pub paused: AtomicBool,
+    pub title_capture: AtomicBool,
+    pub notif_paused: AtomicBool,
     pub today_secs: AtomicU64,
     pub sys: Mutex<api::SysSnapshot>,
     pub icons: Arc<icons::IconCache>,
@@ -45,9 +52,6 @@ struct TrayState {
 fn show_panel_now(w: &tauri::WebviewWindow, initial: bool) {
     let webview: &tauri::Webview = w.as_ref();
     let _ = w.show();
-    // Make sure WebView2's controller is visible too. Hiding/showing only the
-    // native window leaves the webview in a suspended-ish state on some
-    // systems, where IPC/timers can pause until the user clicks the page.
     let _ = webview.show();
     let _ = w.unminimize();
     let _ = w.set_focus();
@@ -58,8 +62,6 @@ fn show_panel_now(w: &tauri::WebviewWindow, initial: bool) {
             win::force_foreground(hwnd.0 as isize);
         }
     }
-    // `WebviewWindow::set_focus` only focuses the native window. Move keyboard
-    // focus into the WebView2 document so wheel/keyboard work immediately.
     let _ = webview.set_focus();
 }
 
@@ -68,13 +70,8 @@ fn show_panel(app: &AppHandle) {
         return;
     };
     if let Some(state) = app.try_state::<Arc<Shared>>() {
-        // Record the request before checking readiness. Otherwise a request that
-        // lands just before PageLoadEvent::Finished can be stranded forever.
         state.show_requested.store(true, Ordering::SeqCst);
         if !state.ui_ready.load(Ordering::SeqCst) {
-            // The webview is still loading. Showing the native window now leaves
-            // WebView2 with an unpainted white surface, so defer until the page
-            // reports PageLoadEvent::Finished.
             return;
         }
         if !state.show_requested.swap(false, Ordering::SeqCst) {
@@ -88,10 +85,6 @@ fn show_panel(app: &AppHandle) {
 }
 
 fn schedule_initial_show(app: AppHandle) {
-    // Do not call ShowWindow from inside WebView2's page-load callback: doing so
-    // re-enters the controller while it is still presenting the first frame and
-    // can leave the whole client area white. Let the callback return, then ask
-    // the event loop to reveal the window.
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(60));
         let handle = app.clone();
@@ -105,6 +98,9 @@ fn schedule_initial_show(app: AppHandle) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--export") {
+        std::process::exit(export::run_cli(&args));
+    }
     if args.iter().any(|a| a == "--install-shortcuts") {
         let ok = cleanup::install_shortcuts();
         std::process::exit(if ok { 0 } else { 1 });
@@ -122,12 +118,25 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let paused = db::get_setting(&conn, "paused").map(|v| v == "1").unwrap_or(false);
+    let paused = db::get_setting(&conn, "paused")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let title_capture = db::get_setting(&conn, "title_capture")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let notif_paused = db::get_setting(&conn, "notif_paused")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let initial_rules = rules::Rules::load(&conn);
+    let writer = writer::spawn(conn);
     let is_autostart = args.iter().any(|a| a == "--autostart");
 
     let shared = Arc::new(Shared {
-        db: Mutex::new(conn),
+        writer,
+        rules: RwLock::new(initial_rules),
         paused: AtomicBool::new(paused),
+        title_capture: AtomicBool::new(title_capture),
+        notif_paused: AtomicBool::new(notif_paused),
         today_secs: AtomicU64::new(0),
         sys: Mutex::new(api::SysSnapshot::new()),
         icons: Arc::new(icons::IconCache::new()),
@@ -135,7 +144,6 @@ fn main() {
         version: env!("CARGO_PKG_VERSION"),
         collector_beat: AtomicI64::new(0),
         ui_ready: AtomicBool::new(false),
-        // A normal launch asks for the panel; --autostart stays in the tray.
         show_requested: AtomicBool::new(!is_autostart),
         window_shown: AtomicBool::new(false),
     });
@@ -143,7 +151,15 @@ fn main() {
     let load_shared = shared.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if argv.iter().any(|a| a == "--export") {
+                let args = argv.clone();
+                std::thread::spawn(move || {
+                    let _ = export::run_cli(&args);
+                });
+                return;
+            }
             if argv.iter().any(|a| a == "--uninstall-cleanup") {
                 cleanup::uninstall_running(app);
                 return;
@@ -173,7 +189,20 @@ fn main() {
             api::set_autostart,
             api::open_data_dir,
             api::quit_app,
-            api::app_detail
+            api::app_detail,
+            api::set_title_capture,
+            api::set_notif_paused,
+            api::set_retention,
+            api::prune_now,
+            api::manage_data,
+            api::save_rule,
+            api::delete_rule,
+            api::save_category,
+            api::delete_category,
+            api::confirm_action,
+            api::export_data,
+            api::backup_data,
+            api::restore_data
         ])
         .setup(move |app| {
             if is_autostart {
@@ -193,8 +222,6 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
-                // Also hide the WebView2 controller. This fires visibilitychange
-                // so the frontend can stop its 2s/5s polling while in the tray.
                 if let Some(w) = window.app_handle().get_webview_window("main") {
                     let webview: &tauri::Webview = w.as_ref();
                     let _ = webview.hide();
@@ -250,9 +277,9 @@ fn init_tray(app: &mut tauri::App) -> tauri::Result<()> {
                     let state = app.state::<Arc<Shared>>();
                     let paused = !state.paused.load(Ordering::Relaxed);
                     state.paused.store(paused, Ordering::Relaxed);
-                    if let Ok(conn) = state.db.lock() {
-                        db::set_setting(&conn, "paused", if paused { "1" } else { "0" });
-                    }
+                    let _ = state
+                        .writer
+                        .set_setting("paused", if paused { "1" } else { "0" });
                     if let Some(ts) = app.try_state::<TrayState>() {
                         let _ = ts.pause.set_text(if paused { "恢复采集" } else { "暂停采集" });
                     }
@@ -266,9 +293,9 @@ fn init_tray(app: &mut tauri::App) -> tauri::Result<()> {
                         autostart::disable();
                     }
                     let state = app.state::<Arc<Shared>>();
-                    if let Ok(conn) = state.db.lock() {
-                        db::set_setting(&conn, "autostart", if next { "1" } else { "0" });
-                    }
+                    let _ = state
+                        .writer
+                        .set_setting("autostart", if next { "1" } else { "0" });
                     if let Some(ts) = app.try_state::<TrayState>() {
                         let _ = ts
                             .autostart
@@ -276,6 +303,8 @@ fn init_tray(app: &mut tauri::App) -> tauri::Result<()> {
                     }
                 }
                 "quit" => {
+                    let state = app.state::<Arc<Shared>>();
+                    let _ = state.writer.flush();
                     app.exit(0);
                 }
                 _ => {}
@@ -311,11 +340,27 @@ fn spawn_tray_updater(app: AppHandle) {
         std::thread::sleep(Duration::from_secs(5));
         let shared = app.state::<Arc<Shared>>();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let secs = shared
-            .db
-            .lock()
-            .map(|c| db::today_total(&c, &today))
-            .unwrap_or_else(|_| shared.today_secs.load(Ordering::Relaxed) as f64);
+        let secs = db::open_readonly()
+            .ok()
+            .map(|conn| {
+                let rules = Rules::load(&conn);
+                let mut total = 0.0f64;
+                if let Ok(mut stmt) =
+                    conn.prepare("SELECT app, SUM(fg) FROM usage_minute WHERE day=?1 GROUP BY app")
+                {
+                    if let Ok(rows) = stmt.query_map(rusqlite::params![today], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+                    }) {
+                        for (app, fg) in rows.flatten() {
+                            if rules.map_app(&app).is_some() {
+                                total += fg;
+                            }
+                        }
+                    }
+                }
+                total
+            })
+            .unwrap_or_else(|| shared.today_secs.load(Ordering::Relaxed) as f64);
         let (cpu, mem, fresh) = match shared.sys.lock() {
             Ok(s) => (s.cpu_value(), s.mem_value(), s.is_fresh()),
             Err(_) => (0.0, 0.0, false),

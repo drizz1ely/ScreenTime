@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+jobs:
+  windows-test-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+      - name: Cargo test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Cargo build release
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml

@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::zeroed;
+use std::sync::mpsc::Sender;
 use std::sync::Mutex;
-use windows_sys::Win32::Foundation::{BOOL, CloseHandle, FILETIME, HANDLE, HWND, LPARAM};
+use windows_sys::Win32::Foundation::{BOOL, CloseHandle, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, HBITMAP, HDC,
     HGDIOBJ, BI_RGB, DIB_RGB_COLORS,
@@ -9,17 +10,26 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
 use windows_sys::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, GetSystemTimes, OpenProcess,
     QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, SetFocus, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, DestroyIcon, EnumChildWindows, GetClassNameW, GetForegroundWindow,
-    GetIconInfo, GetWindowThreadProcessId, SetForegroundWindow, ShowWindow, HICON,
-    PrivateExtractIconsW, ICONINFO, SW_MINIMIZE, SW_RESTORE,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW,
+    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetIconInfo, GetMessageW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, PrivateExtractIconsW,
+    RegisterClassW, SetForegroundWindow, ShowWindow, TranslateMessage, EVENT_SYSTEM_FOREGROUND,
+    HICON, HWND_MESSAGE, ICONINFO, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+    PBT_APMSUSPEND, SW_MINIMIZE, SW_RESTORE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -37,6 +47,154 @@ pub fn foreground_window() -> Option<HWND> {
             Some(h)
         }
     }
+}
+
+pub fn window_title(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (len + 1) as usize];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&buf[..n as usize]).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s.chars().take(80).collect())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CaptureEvent {
+    Foreground,
+    Lock,
+    Unlock,
+    Suspend,
+    Resume,
+}
+
+static HOOK_TX: Mutex<Option<Sender<CaptureEvent>>> = Mutex::new(None);
+
+fn send_capture_event(ev: CaptureEvent) {
+    if let Ok(guard) = HOOK_TX.lock() {
+        if let Some(tx) = guard.as_ref() {
+            let _ = tx.send(ev);
+        }
+    }
+}
+
+unsafe extern "system" fn win_event_cb(
+    _hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
+    event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _event_time: u32,
+) {
+    if event == EVENT_SYSTEM_FOREGROUND {
+        send_capture_event(CaptureEvent::Foreground);
+    }
+}
+
+unsafe extern "system" fn hook_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_WTSSESSION_CHANGE => {
+            match wparam as u32 {
+                WTS_SESSION_LOCK => send_capture_event(CaptureEvent::Lock),
+                WTS_SESSION_UNLOCK => send_capture_event(CaptureEvent::Unlock),
+                _ => {}
+            }
+            0
+        }
+        WM_POWERBROADCAST => {
+            match wparam as u32 {
+                PBT_APMSUSPEND => send_capture_event(CaptureEvent::Suspend),
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+                    send_capture_event(CaptureEvent::Resume)
+                }
+                _ => {}
+            }
+            1
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Install the foreground WinEvent hook and session/power notifications on a
+/// dedicated message-loop thread. Events are delivered through `sender`.
+pub fn spawn_capture_hooks(sender: Sender<CaptureEvent>) {
+    if let Ok(mut guard) = HOOK_TX.lock() {
+        *guard = Some(sender);
+    }
+    std::thread::spawn(|| unsafe {
+        let class_name = wide("ScreenTimeCaptureHookWnd");
+        let win_name = wide("ScreenTimeCaptureHook");
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(hook_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: 0,
+            hCursor: 0,
+            hbrBackground: 0,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            win_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            0,
+            hinstance,
+            std::ptr::null(),
+        );
+        if hwnd != 0 {
+            WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+        }
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            0,
+            Some(win_event_cb),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        if hook == 0 {
+            crate::paths::log("foreground hook install failed");
+        }
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if hook != 0 {
+            UnhookWinEvent(hook);
+        }
+        if hwnd != 0 {
+            WTSUnRegisterSessionNotification(hwnd);
+        }
+    });
 }
 
 pub fn window_pid(hwnd: HWND) -> u32 {

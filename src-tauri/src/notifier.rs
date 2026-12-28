@@ -1,8 +1,10 @@
+use crate::writer::NotificationRow;
 use crate::{paths, Shared};
 use chrono::{Local, TimeZone};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -79,6 +81,9 @@ fn fingerprint_of(p: &std::path::Path) -> Option<FileFp> {
 }
 
 fn poll(shared: &Arc<Shared>, last: &mut Option<Fingerprint>) {
+    if shared.notif_paused.load(Ordering::Relaxed) {
+        return;
+    }
     let src = match source_db() {
         Some(p) => p,
         None => return,
@@ -170,8 +175,7 @@ fn read_and_store(shared: &Arc<Shared>, path: &std::path::Path) -> Result<(), St
         .flatten()
         .collect();
 
-    let mut guard = shared.db.lock().map_err(|_| "db busy".to_string())?;
-    let tx = guard.transaction().map_err(|e| e.to_string())?;
+    let mut out: Vec<NotificationRow> = Vec::new();
     for (id, boot, arr, kind, payload, primary) in rows {
         let kind_s = as_text(&kind);
         if has_type && !kind_s.is_empty() && !kind_s.eq_ignore_ascii_case("toast") {
@@ -195,12 +199,16 @@ fn read_and_store(shared: &Arc<Shared>, path: &std::path::Path) -> Result<(), St
         let app = resolve_aumid(&aumid);
         let title = extract_title(&as_text(&payload));
         let dedup = format!("{boot_s}:{id_s}");
-        let _ = tx.execute(
-            "INSERT OR IGNORE INTO notifications(id, ts, aumid, app, title, kind) VALUES(?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![dedup, ts, aumid, app, title, kind_s],
-        );
+        out.push(NotificationRow {
+            id: dedup,
+            ts,
+            aumid,
+            app,
+            title,
+            kind: kind_s,
+        });
     }
-    tx.commit().map_err(|e| e.to_string())?;
+    shared.writer.send_notifications(out);
     Ok(())
 }
 
@@ -363,5 +371,34 @@ fn extract_title(payload: &str) -> String {
         format!("{s}…")
     } else {
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_aumid_to_exe_or_uwp_key() {
+        assert_eq!(
+            resolve_aumid("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            "calculatorapp.exe"
+        );
+        assert_eq!(resolve_aumid("C:\\Program Files\\Google\\Chrome\\chrome.exe"), "chrome.exe");
+        assert_eq!(resolve_aumid("Unknown.Family_123!App"), "uwp:unknown.family_123");
+        assert_eq!(resolve_aumid("  "), "");
+    }
+
+    #[test]
+    fn extracts_and_truncates_notification_title() {
+        assert_eq!(
+            extract_title("<toast><text>Hello &amp; world</text></toast>"),
+            "Hello & world"
+        );
+        let long = format!("<text>{}</text>", "字".repeat(90));
+        let t = extract_title(&long);
+        assert_eq!(t.chars().count(), 81);
+        assert!(t.ends_with('…'));
+        assert_eq!(extract_title("<toast/>"), "");
     }
 }

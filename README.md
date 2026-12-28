@@ -33,6 +33,9 @@
 - **本地建议**：至少 3 天有效记录后，根据真实数据给出最多 4 条建议；不足 3 天只提示还需几天。
 - **托盘常驻**：关闭窗口只隐藏，不退出；托盘左键打开面板，右键可暂停采集、切换开机自启、退出。
 - **低占用后台**：面板隐藏到托盘后停止前端轮询和图表重绘，采集线程继续写库；再次打开立即刷新。
+- **新设置视图**：顶栏「设置」可管理采集（窗口标题开关、暂停通知采集）、数据（保留期、立即清理、导出、备份、恢复）、应用规则（忽略/允许后台/改分类/改名/合并与撤销）、自定义分类和关于。
+- **规则与分类**：规则按 exe 名匹配、读时映射、立即生效；内置分类固定，自定义分类可增删改并带颜色；支持导出 CSV/JSON 与 SQLite 快照备份/恢复。
+- **更稳的采集与存储**：事件驱动采集前台切换，独立 writer 线程批量落库 + 只读连接查询，时钟跳变保护与心跳落表，v1 数据库自动迁移到 v2（迁移前自动备份）。
 
 ## 它怎么工作
 
@@ -54,7 +57,7 @@
 
 ### 安装
 
-到 [Releases](https://github.com/lyPersonalGit/ScreenTime/releases) 下载 `ScreenTime_1.0.0_x64-setup.exe`，双击安装。
+到 [Releases](https://github.com/drizz1ely/ScreenTime/releases) 下载 `ScreenTime_1.0.2_x64-setup.exe`，双击安装。
 
 - 安装是当前用户级别，不需要管理员权限
 - 默认安装目录：`%LOCALAPPDATA%\ScreenTime`
@@ -68,7 +71,7 @@ npm install
 npx tauri build
 ```
 
-产物：`src-tauri\target\release\bundle\nsis\ScreenTime_1.0.0_x64-setup.exe`。开发调试用 `npx tauri dev`。
+产物：`src-tauri\target\release\bundle\nsis\ScreenTime_1.0.2_x64-setup.exe`。开发调试用 `npx tauri dev`。
 
 ### 卸载
 
@@ -106,6 +109,7 @@ ScreenTime/
   assets/readme/               README 视觉素材
   docs/
     SPEC.md                    完整设计与复刻方案
+    LINT.md                    代码检查（Lint）指南
   ui/                          面板前端
   src-tauri/
     src/                       采集、数据库、IPC、托盘、清理
@@ -116,6 +120,8 @@ ScreenTime/
   tools/
     make-icon.ps1              生成图标
     verify.ps1                 卸载残留扫描
+    lint.ps1                   本地 lint 脚本
+  .github/workflows/ci.yml     Windows 测试 + release 构建
 ```
 
 </details>
@@ -123,12 +129,12 @@ ScreenTime/
 ## 已知限制
 
 - 仅支持 Windows 10/11 x64
-- 同一进程名的多个窗口/实例会合并统计，不做单窗口维度
+- 同一进程名的多个窗口/实例会合并统计，不做单窗口维度；开启窗口标题采集后会话按标题变化切段（默认关闭）
 - 通知解析依赖 Windows 通知数据库的结构，不同系统版本可能需要适配
 - UWP 应用通知只能对已核实的 family→exe 映射计入应用列表；未映射的 UWP 来源仍会显示在「通知来源」
 - 安装包未做代码签名，Windows 可能显示 SmartScreen 提示
-- 卸载会删除历史数据
-- 目前没有自动更新、数据导出、账号或跨设备同步
+- 卸载会删除历史数据（卸载前会提示先在「设置 → 数据」导出/备份）
+- 目前没有自动更新、账号或跨设备同步
 - 建议引擎需要至少 3 天有效记录，数据不足时不会编造结论
 
 ## 设计文档
@@ -141,4 +147,4 @@ ScreenTime/
 
 ## 版本
 
-当前版本：`1.0.0`
+当前版本：`1.0.2`

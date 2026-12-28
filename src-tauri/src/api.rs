@@ -1,9 +1,12 @@
-use crate::{dash, db, paths, Shared};
+use crate::rules::Rules;
+use crate::{dash, db, export, paths, Shared};
+use chrono::Local;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::State;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 pub struct SysSnapshot {
     cpu: f32,
@@ -46,7 +49,7 @@ impl SysSnapshot {
         if self.samples.len() > 60 {
             self.samples.remove(0);
         }
-        self.updated = chrono::Local::now().timestamp();
+        self.updated = Local::now().timestamp();
     }
 
     pub fn cpu_value(&self) -> f32 {
@@ -54,7 +57,11 @@ impl SysSnapshot {
         if n == 0 {
             0.0
         } else {
-            self.samples[self.samples.len() - n..].iter().map(|s| s.0).sum::<f32>() / n as f32
+            self.samples[self.samples.len() - n..]
+                .iter()
+                .map(|s| s.0)
+                .sum::<f32>()
+                / n as f32
         }
     }
 
@@ -63,12 +70,16 @@ impl SysSnapshot {
         if n == 0 {
             0.0
         } else {
-            self.samples[self.samples.len() - n..].iter().map(|s| s.1).sum::<f32>() / n as f32
+            self.samples[self.samples.len() - n..]
+                .iter()
+                .map(|s| s.1)
+                .sum::<f32>()
+                / n as f32
         }
     }
 
     pub fn is_fresh(&self) -> bool {
-        self.updated > 0 && chrono::Local::now().timestamp() - self.updated < 6
+        self.updated > 0 && Local::now().timestamp() - self.updated < 6
     }
 
     pub fn to_json(&self) -> Value {
@@ -84,8 +95,7 @@ impl SysSnapshot {
         } else {
             0.0
         };
-        let fresh = self.updated > 0
-            && chrono::Local::now().timestamp() - self.updated < 6;
+        let fresh = self.updated > 0 && Local::now().timestamp() - self.updated < 6;
         json!({
             "available": fresh,
             "cpu": self.cpu,
@@ -104,6 +114,15 @@ impl SysSnapshot {
     }
 }
 
+fn reload_rules(shared: &Arc<Shared>) {
+    if let Ok(conn) = db::open_readonly() {
+        let rules = Rules::load(&conn);
+        if let Ok(mut guard) = shared.rules.write() {
+            *guard = rules;
+        }
+    }
+}
+
 #[tauri::command]
 pub fn dashboard(
     state: State<'_, Arc<Shared>>,
@@ -111,8 +130,8 @@ pub fn dashboard(
     sel: Option<String>,
     tz_offset: Option<i32>,
 ) -> Result<Value, String> {
-    let guard = state.db.lock().map_err(|_| "db busy".to_string())?;
-    let mut value = dash::build(&guard, &range, sel.as_deref())?;
+    let conn = db::open_readonly().map_err(|e| format!("db busy: {e}"))?;
+    let mut value = dash::build(&conn, &range, sel.as_deref())?;
     let _ = tz_offset;
     if let Some(obj) = value.as_object_mut() {
         obj.insert(
@@ -137,9 +156,7 @@ pub fn system(state: State<'_, Arc<Shared>>) -> Value {
 
 #[tauri::command]
 pub async fn icon(state: State<'_, Arc<Shared>>, app: String) -> Result<String, String> {
-    let exe: Option<PathBuf> = state
-        .db
-        .lock()
+    let exe: Option<PathBuf> = db::open_readonly()
         .ok()
         .and_then(|c| db::exe_of(&c, &app));
     let icons = state.icons.clone();
@@ -149,17 +166,27 @@ pub async fn icon(state: State<'_, Arc<Shared>>, app: String) -> Result<String, 
 }
 
 #[tauri::command]
-pub fn get_settings(_app: tauri::AppHandle, state: State<'_, Arc<Shared>>) -> Value {
+pub fn get_settings(state: State<'_, Arc<Shared>>) -> Value {
     let autostart = crate::autostart::is_enabled();
-    let days = state.db.lock().map(|c| db::valid_days(&c)).unwrap_or(0);
+    let days = db::open_readonly()
+        .map(|c| db::valid_days(&c))
+        .unwrap_or(0);
+    let retention: i64 = db::open_readonly()
+        .ok()
+        .and_then(|c| db::get_setting(&c, "retention_days"))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     json!({
         "version": state.version,
         "paused": state.paused.load(Ordering::Relaxed),
+        "title_capture": state.title_capture.load(Ordering::Relaxed),
+        "notif_paused": state.notif_paused.load(Ordering::Relaxed),
+        "retention_days": retention,
         "autostart": autostart,
         "days": days,
         "data_dir": paths::data_dir().to_string_lossy().to_string(),
         "started_at": state.started_at,
-        "collector_alive": chrono::Local::now().timestamp()
+        "collector_alive": Local::now().timestamp()
             - state.collector_beat.load(Ordering::Relaxed)
             < 15,
     })
@@ -168,9 +195,9 @@ pub fn get_settings(_app: tauri::AppHandle, state: State<'_, Arc<Shared>>) -> Va
 #[tauri::command]
 pub fn set_paused(state: State<'_, Arc<Shared>>, paused: bool) -> Value {
     state.paused.store(paused, Ordering::Relaxed);
-    if let Ok(conn) = state.db.lock() {
-        db::set_setting(&conn, "paused", if paused { "1" } else { "0" });
-    }
+    let _ = state
+        .writer
+        .set_setting("paused", if paused { "1" } else { "0" });
     json!({ "paused": paused })
 }
 
@@ -181,10 +208,46 @@ pub fn set_autostart(state: State<'_, Arc<Shared>>, enabled: bool) -> Result<Val
     } else {
         crate::autostart::disable();
     }
-    if let Ok(conn) = state.db.lock() {
-        db::set_setting(&conn, "autostart", if enabled { "1" } else { "0" });
-    }
+    let _ = state
+        .writer
+        .set_setting("autostart", if enabled { "1" } else { "0" });
     Ok(json!({ "autostart": enabled }))
+}
+
+#[tauri::command]
+pub fn set_title_capture(
+    state: State<'_, Arc<Shared>>,
+    enabled: bool,
+) -> Result<Value, String> {
+    state.title_capture.store(enabled, Ordering::Relaxed);
+    state
+        .writer
+        .set_setting("title_capture", if enabled { "1" } else { "0" })?;
+    Ok(json!({ "title_capture": enabled }))
+}
+
+#[tauri::command]
+pub fn set_notif_paused(state: State<'_, Arc<Shared>>, paused: bool) -> Result<Value, String> {
+    state.notif_paused.store(paused, Ordering::Relaxed);
+    state
+        .writer
+        .set_setting("notif_paused", if paused { "1" } else { "0" })?;
+    Ok(json!({ "notif_paused": paused }))
+}
+
+#[tauri::command]
+pub fn set_retention(state: State<'_, Arc<Shared>>, days: i64) -> Result<Value, String> {
+    let counts = state.writer.set_retention(days)?;
+    Ok(json!({
+        "retention_days": days,
+        "pruned": counts,
+    }))
+}
+
+#[tauri::command]
+pub fn prune_now(state: State<'_, Arc<Shared>>) -> Result<Value, String> {
+    let counts = state.writer.prune_now()?;
+    Ok(json!({ "pruned": counts }))
 }
 
 #[tauri::command]
@@ -197,12 +260,230 @@ pub fn open_data_dir() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn quit_app(app: tauri::AppHandle, _state: State<'_, Arc<Shared>>) {
+pub fn quit_app(app: tauri::AppHandle, state: State<'_, Arc<Shared>>) {
+    let _ = state.writer.flush();
     app.exit(0);
 }
 
 #[tauri::command]
-pub fn app_detail(state: State<'_, Arc<Shared>>, app: String, range: String) -> Result<Value, String> {
-    let guard = state.db.lock().map_err(|_| "db busy".to_string())?;
-    dash::app_detail(&guard, &app, &range)
+pub fn app_detail(
+    _state: State<'_, Arc<Shared>>,
+    app: String,
+    range: String,
+) -> Result<Value, String> {
+    let conn = db::open_readonly().map_err(|e| format!("db busy: {e}"))?;
+    dash::app_detail(&conn, &app, &range)
+}
+
+#[tauri::command]
+pub fn manage_data(_state: State<'_, Arc<Shared>>) -> Result<Value, String> {
+    let conn = db::open_readonly().map_err(|e| e.to_string())?;
+    let rules = Rules::load(&conn);
+    let rule_rows: Vec<Value> = db::list_rules(&conn)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| json!({"id": r.id, "kind": r.kind, "pattern": r.pattern, "value": r.value}))
+        .collect();
+    let apps: Vec<Value> = db::list_known_apps(&conn)
+        .into_iter()
+        .map(|app| {
+            json!({
+                "app": app,
+                "name": rules.display_name(&app),
+                "category": rules.category(&app),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "rules": rule_rows,
+        "categories": rules.all_categories(),
+        "apps": apps,
+    }))
+}
+
+#[tauri::command]
+pub fn save_rule(
+    state: State<'_, Arc<Shared>>,
+    kind: String,
+    pattern: String,
+    value: Option<String>,
+) -> Result<Value, String> {
+    let rule = state.writer.save_rule(&kind, &pattern, value.as_deref())?;
+    reload_rules(state.inner());
+    Ok(json!({
+        "id": rule.id,
+        "kind": rule.kind,
+        "pattern": rule.pattern,
+        "value": rule.value,
+    }))
+}
+
+#[tauri::command]
+pub fn delete_rule(state: State<'_, Arc<Shared>>, id: i64) -> Result<Value, String> {
+    state.writer.delete_rule(id)?;
+    reload_rules(state.inner());
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub fn save_category(
+    state: State<'_, Arc<Shared>>,
+    id: Option<i64>,
+    name: String,
+    color: String,
+) -> Result<Value, String> {
+    let id = state.writer.save_category(id, &name, &color)?;
+    reload_rules(state.inner());
+    Ok(json!({ "id": id }))
+}
+
+#[tauri::command]
+pub fn delete_category(state: State<'_, Arc<Shared>>, id: i64) -> Result<Value, String> {
+    state.writer.delete_category(id)?;
+    reload_rules(state.inner());
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn confirm_action(
+    app: tauri::AppHandle,
+    title: String,
+    message: String,
+) -> Result<bool, String> {
+    let handle = app.clone();
+    let ok = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .dialog()
+            .message(message)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "确定".to_string(),
+                "取消".to_string(),
+            ))
+            .blocking_show()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(ok)
+}
+
+#[tauri::command]
+pub async fn export_data(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Shared>>,
+) -> Result<Value, String> {
+    let shared = state.inner().clone();
+    let handle = app.clone();
+    let dir = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .dialog()
+            .file()
+            .set_title("选择导出目录")
+            .blocking_pick_folder()
+            .and_then(|p| p.into_path().ok())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(dir) = dir else {
+        return Ok(json!({ "cancelled": true }));
+    };
+    shared.writer.flush()?;
+    let conn = db::open_readonly().map_err(|e| e.to_string())?;
+    let res = export::export_to_dir(&conn, &dir)?;
+    Ok(json!({
+        "cancelled": false,
+        "dir": res.dir.to_string_lossy(),
+        "summary_rows": res.summary_rows,
+        "session_rows": res.session_rows,
+    }))
+}
+
+#[tauri::command]
+pub async fn backup_data(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Shared>>,
+) -> Result<Value, String> {
+    let shared = state.inner().clone();
+    let handle = app.clone();
+    let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .dialog()
+            .file()
+            .add_filter("ScreenTime 备份", &["db"])
+            .set_title("备份数据")
+            .set_file_name(format!("screentime-backup-{stamp}.db"))
+            .blocking_save_file()
+            .and_then(|p| p.into_path().ok())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = path else {
+        return Ok(json!({ "cancelled": true }));
+    };
+    shared.writer.flush()?;
+    let conn = db::open_existing().map_err(|e| e.to_string())?;
+    db::backup_to(&conn, &path)?;
+    Ok(json!({ "cancelled": false, "path": path.to_string_lossy() }))
+}
+
+#[tauri::command]
+pub async fn restore_data(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Shared>>,
+) -> Result<Value, String> {
+    let shared = state.inner().clone();
+    let handle = app.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .dialog()
+            .file()
+            .add_filter("ScreenTime 备份", &["db"])
+            .set_title("选择要恢复的备份文件")
+            .blocking_pick_file()
+            .and_then(|p| p.into_path().ok())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = path else {
+        return Ok(json!({ "cancelled": true }));
+    };
+    db::validate_backup(&path)?;
+    let h2 = app.clone();
+    let ok = tauri::async_runtime::spawn_blocking(move || {
+        h2.dialog()
+            .message("恢复备份会覆盖当前全部数据（将先自动备份当前数据），并重启应用。是否继续？")
+            .title("恢复备份")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "恢复并重启".to_string(),
+                "取消".to_string(),
+            ))
+            .blocking_show()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if !ok {
+        return Ok(json!({ "cancelled": true }));
+    }
+    shared.writer.flush()?;
+    let stamp = Local::now().format("%Y%m%d-%H%M%S");
+    let auto = paths::backups_dir().join(format!("pre-restore-{stamp}.db"));
+    {
+        let conn = db::open_existing().map_err(|e| e.to_string())?;
+        db::backup_to(&conn, &auto)?;
+    }
+    shared.writer.shutdown()?;
+    let dbp = paths::db_path();
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{}", dbp.display(), suffix));
+    }
+    std::fs::copy(&path, &dbp).map_err(|e| format!("恢复失败，当前数据库未被修改：{e}"))?;
+    paths::log(&format!(
+        "restore backup from {} (auto backup {})",
+        path.display(),
+        auto.display()
+    ));
+    app.restart()
 }

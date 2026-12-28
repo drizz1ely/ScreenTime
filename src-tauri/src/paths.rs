@@ -31,10 +31,15 @@ pub fn tmp_dir() -> PathBuf {
     base().join("tmp")
 }
 
+pub fn backups_dir() -> PathBuf {
+    base().join("backups")
+}
+
 pub fn ensure() {
     let _ = fs::create_dir_all(icons_dir());
     let _ = fs::create_dir_all(logs_dir());
     let _ = fs::create_dir_all(tmp_dir());
+    let _ = fs::create_dir_all(backups_dir());
 }
 
 pub fn log(msg: &str) {

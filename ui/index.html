@@ -20,99 +20,239 @@
       <button id="pauseBtn" class="chip">暂停采集</button>
       <button id="autostartBtn" class="chip">开机自启</button>
       <button id="dataBtn" class="chip">数据目录</button>
+      <button id="settingsBtn" class="chip">设置</button>
       <button id="quitBtn" class="chip danger">退出</button>
     </div>
   </header>
 
-  <section class="hero">
-    <div class="hero-main">
-      <div class="hero-label" id="rangeLabel">今日使用</div>
-      <div class="hero-value"><span id="heroValue">0 分钟</span><small id="heroUnit"></small></div>
-      <div class="hero-sub" id="heroSub">—</div>
-    </div>
-    <div class="seg" id="rangeSeg">
-      <button data-range="today" class="active">24 小时</button>
-      <button data-range="week">7 天</button>
-      <button data-range="month">30 天</button>
-    </div>
-  </section>
+  <div id="noticeBar" class="notice hidden" role="status"></div>
 
-  <section class="card timeline">
-    <div class="card-head">
-      <h2>时间轴</h2>
-      <div class="muted" id="timelineHint">点击柱子查看该时段，再点一次取消</div>
+  <main id="panelView" class="view">
+    <div id="skeleton" class="skeleton-wrap" aria-hidden="true">
+      <div class="sk sk-hero"></div>
+      <div class="sk sk-card"></div>
+      <div class="sk-row">
+        <div class="sk sk-metric"></div><div class="sk sk-metric"></div>
+        <div class="sk sk-metric"></div><div class="sk sk-metric"></div>
+      </div>
+      <div class="sk sk-list"></div>
     </div>
-    <div class="bars" id="bars"></div>
-    <div class="legend">
-      <span><i style="background:var(--indigo)"></i>前台</span>
-      <span><i style="background:#ff9f0a"></i>已选中</span>
-      <span><i style="background:var(--bg-2)"></i>无使用</span>
-      <span><i style="background:var(--line)"></i>尚未发生</span>
-    </div>
-  </section>
 
-  <section class="metrics" id="metrics"></section>
+    <div id="panelContent">
+      <section class="hero">
+        <div class="hero-main">
+          <div class="hero-label" id="rangeLabel">今日使用</div>
+          <div class="hero-value"><span id="heroValue">0 分钟</span><small id="heroUnit"></small></div>
+          <div class="hero-sub" id="heroSub">—</div>
+        </div>
+        <div class="seg" id="rangeSeg">
+          <button data-range="today" class="active">24 小时</button>
+          <button data-range="week">7 天</button>
+          <button data-range="month">30 天</button>
+        </div>
+      </section>
 
-  <div class="columns">
-    <div class="col-main">
-      <section class="card apps">
+      <section class="card timeline">
         <div class="card-head">
-          <h2 id="appsTitle">应用</h2>
-          <div class="muted" id="appsHint"></div>
+          <h2>时间轴</h2>
+          <div class="muted" id="timelineHint">点击柱子查看该时段，再点一次取消</div>
         </div>
-        <div class="app-list" id="appList"></div>
+        <div class="bars" id="bars"></div>
+        <div class="legend">
+          <span><i style="background:var(--primary)"></i>前台</span>
+          <span><i style="background:var(--selection)"></i>已选中</span>
+          <span><i style="background:var(--surface-2)"></i>无使用</span>
+          <span><i style="background:var(--separator)"></i>尚未发生</span>
+        </div>
+      </section>
+
+      <section class="metrics" id="metrics"></section>
+
+      <div class="columns">
+        <div class="col-main">
+          <section class="card apps">
+            <div class="card-head">
+              <h2 id="appsTitle">应用</h2>
+              <div class="muted" id="appsHint"></div>
+            </div>
+            <div class="app-list" id="appList"></div>
+          </section>
+        </div>
+
+        <aside class="col-side">
+          <section class="card">
+            <div class="card-head">
+              <h2>系统状态</h2>
+              <div class="muted" id="sysHint">2 秒刷新</div>
+            </div>
+            <div class="rings">
+              <div class="ring-wrap">
+                <div class="ring-box">
+                  <svg viewBox="0 0 100 100">
+                    <circle cx="50" cy="50" r="42" fill="none" stroke="var(--surface-2)" stroke-width="10"></circle>
+                    <circle id="cpuArc" cx="50" cy="50" r="42" fill="none" stroke="var(--primary)" stroke-width="10"
+                      stroke-linecap="round" stroke-dasharray="0 264" transform="rotate(-90 50 50)"></circle>
+                  </svg>
+                  <div class="ring-num" id="cpuNum">—</div>
+                </div>
+                <div class="ring-label">CPU</div>
+                <div class="ring-sub" id="cpuSub"></div>
+              </div>
+              <div class="ring-wrap">
+                <div class="ring-box">
+                  <svg viewBox="0 0 100 100">
+                    <circle cx="50" cy="50" r="42" fill="none" stroke="var(--surface-2)" stroke-width="10"></circle>
+                    <circle id="memArc" cx="50" cy="50" r="42" fill="none" stroke="var(--info)" stroke-width="10"
+                      stroke-linecap="round" stroke-dasharray="0 264" transform="rotate(-90 50 50)"></circle>
+                  </svg>
+                  <div class="ring-num" id="memNum">—</div>
+                </div>
+                <div class="ring-label">内存</div>
+                <div class="ring-sub" id="memSub"></div>
+              </div>
+            </div>
+            <canvas id="spark" width="600" height="120"></canvas>
+            <div class="sys-foot"><span id="sysLeft">—</span><span id="sysRight">—</span></div>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><h2>通知来源</h2><div class="muted" id="notifHint"></div></div>
+            <div class="notif-src" id="notifSources"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><h2>建议</h2><div class="muted" id="adviceHint"></div></div>
+            <div id="advice"></div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  </main>
+
+  <main id="settingsView" class="view hidden">
+    <div class="settings-layout">
+      <aside class="settings-nav">
+        <button id="backBtn" class="back-btn">← 返回面板</button>
+        <nav id="settingsNav" aria-label="设置分区">
+          <button class="nav-item active" data-section="capture">采集</button>
+          <button class="nav-item" data-section="data">数据</button>
+          <button class="nav-item" data-section="rules">应用规则</button>
+          <button class="nav-item" data-section="categories">分类</button>
+          <button class="nav-item" data-section="about">关于</button>
+        </nav>
+      </aside>
+      <section class="settings-content" aria-live="polite">
+        <h2 id="settingsTitle">采集</h2>
+
+        <div class="settings-section" data-section="capture">
+          <div class="group-card">
+            <div class="setting-row">
+              <div class="setting-label"><b>采集窗口标题</b><span>默认关闭；开启后只在本机 sessions 表保存窗口标题，用于会话明细与导出，不联网。</span></div>
+              <button id="titleCaptureSwitch" class="switch" role="switch" aria-checked="false" aria-label="采集窗口标题"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>暂停通知采集</b><span>停止读取系统通知库，历史通知保留；不影响时长统计。</span></div>
+              <button id="notifPauseSwitch" class="switch" role="switch" aria-checked="false" aria-label="暂停通知采集"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>采集状态</b><span id="collectorStatus">—</span></div>
+              <span id="collectorDot" class="status-dot"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section hidden" data-section="data">
+          <div class="group-card">
+            <div class="setting-row">
+              <div class="setting-label"><b>数据保留期</b><span>0 = 永久保留；可设 ≥30 天，修改后立即清理一次。清理 usage_minute / active_minute / sessions / notifications。</span></div>
+              <div class="inline-form">
+                <input id="retentionInput" class="input" type="number" min="0" max="3650" step="1" value="0" aria-label="保留天数">
+                <span class="unit">天</span>
+                <button id="saveRetentionBtn" class="btn">保存</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>立即清理</b><span>按当前保留期立即删除旧数据；导出与备份文件不受影响。</span></div>
+              <button id="pruneBtn" class="btn danger">立即清理</button>
+            </div>
+          </div>
+          <div class="group-card">
+            <div class="setting-row">
+              <div class="setting-label"><b>导出全部历史</b><span>生成 summary.csv、sessions.csv、export.json；按当前规则映射后的口径，通知不导出。</span></div>
+              <button id="exportBtn" class="btn primary">导出…</button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>备份数据</b><span>生成 SQLite 一致性快照（.db），可保存到任意位置。</span></div>
+              <button id="backupBtn" class="btn">备份…</button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>恢复备份</b><span>校验并覆盖当前数据；恢复前会自动备份当前库，完成后重启应用。</span></div>
+              <button id="restoreBtn" class="btn danger">恢复…</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section hidden" data-section="rules">
+          <div class="group-card form-card">
+            <div class="card-subtitle">新建规则</div>
+            <div class="form-grid">
+              <label class="field"><span>类型</span>
+                <select id="ruleKind" class="input">
+                  <option value="ignore">忽略应用（不显示、不统计）</option>
+                  <option value="allow_bg">允许后台统计</option>
+                  <option value="category">改分类</option>
+                  <option value="rename">改名</option>
+                  <option value="merge">合并到…</option>
+                </select>
+              </label>
+              <label class="field"><span>应用 exe 名</span>
+                <input id="rulePattern" class="input" list="knownApps" placeholder="如 chrome.exe" autocomplete="off">
+                <datalist id="knownApps"></datalist>
+              </label>
+              <label class="field" id="ruleValueField"><span id="ruleValueLabel">值</span>
+                <select id="ruleValueSelect" class="input hidden"></select>
+                <input id="ruleValueInput" class="input hidden" placeholder="">
+              </label>
+            </div>
+            <p id="ruleError" class="form-error hidden" role="alert"></p>
+            <div class="form-actions"><button id="saveRuleBtn" class="btn primary">保存规则</button></div>
+          </div>
+          <div class="group-card">
+            <div class="card-subtitle">已有规则</div>
+            <div id="rulesList" class="manage-list"></div>
+          </div>
+        </div>
+
+        <div class="settings-section hidden" data-section="categories">
+          <div class="group-card">
+            <div class="card-subtitle">内置分类（固定不可改）</div>
+            <div id="builtinCats" class="cat-list"></div>
+          </div>
+          <div class="group-card form-card">
+            <div class="card-subtitle">自定义分类</div>
+            <div id="customCats" class="cat-list"></div>
+            <div class="inline-form cat-form">
+              <input id="catName" class="input" maxlength="20" placeholder="分类名称">
+              <input id="catColor" class="color-input" type="color" value="#5856d6" aria-label="分类颜色">
+              <button id="saveCatBtn" class="btn primary">保存分类</button>
+              <button id="cancelCatBtn" class="btn hidden">取消编辑</button>
+            </div>
+            <p id="catError" class="form-error hidden" role="alert"></p>
+          </div>
+        </div>
+
+        <div class="settings-section hidden" data-section="about">
+          <div class="group-card">
+            <div class="setting-row"><div class="setting-label"><b>版本</b><span id="aboutVersion">—</span></div></div>
+            <div class="setting-row"><div class="setting-label"><b>数据目录</b><span id="aboutDataDir">—</span></div><button id="aboutOpenDataBtn" class="btn">打开</button></div>
+            <div class="setting-row"><div class="setting-label"><b>隐私</b><span>所有数据仅保存在本机 SQLite；不联网、无遥测、无账号；窗口标题默认不采集。</span></div></div>
+          </div>
+        </div>
       </section>
     </div>
-
-    <aside class="col-side">
-      <section class="card">
-        <div class="card-head">
-          <h2>系统状态</h2>
-          <div class="muted" id="sysHint">2 秒刷新</div>
-        </div>
-        <div class="rings">
-          <div class="ring-wrap">
-            <div class="ring-box">
-              <svg viewBox="0 0 100 100">
-                <circle cx="50" cy="50" r="42" fill="none" stroke="var(--bg-2)" stroke-width="10"></circle>
-                <circle id="cpuArc" cx="50" cy="50" r="42" fill="none" stroke="var(--indigo)" stroke-width="10"
-                  stroke-linecap="round" stroke-dasharray="0 264" transform="rotate(-90 50 50)"></circle>
-              </svg>
-              <div class="ring-num" id="cpuNum">—</div>
-            </div>
-            <div class="ring-label">CPU</div>
-            <div class="ring-sub" id="cpuSub"></div>
-          </div>
-          <div class="ring-wrap">
-            <div class="ring-box">
-              <svg viewBox="0 0 100 100">
-                <circle cx="50" cy="50" r="42" fill="none" stroke="var(--bg-2)" stroke-width="10"></circle>
-                <circle id="memArc" cx="50" cy="50" r="42" fill="none" stroke="var(--teal)" stroke-width="10"
-                  stroke-linecap="round" stroke-dasharray="0 264" transform="rotate(-90 50 50)"></circle>
-              </svg>
-              <div class="ring-num" id="memNum">—</div>
-            </div>
-            <div class="ring-label">内存</div>
-            <div class="ring-sub" id="memSub"></div>
-          </div>
-        </div>
-        <canvas id="spark" width="600" height="120"></canvas>
-        <div class="sys-foot"><span id="sysLeft">—</span><span id="sysRight">—</span></div>
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>通知来源</h2><div class="muted" id="notifHint"></div></div>
-        <div class="notif-src" id="notifSources"></div>
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>建议</h2><div class="muted" id="adviceHint"></div></div>
-        <div id="advice"></div>
-      </section>
-    </aside>
-  </div>
+  </main>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 <script src="app.js"></script>
 </body>
 </html>

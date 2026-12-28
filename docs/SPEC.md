@@ -1,10 +1,11 @@
 # ScreenTime 完整设计方案
 
-> 版本：1.0.0  
-> 更新日期：2026-12-07  
-> 状态：已实现并通过安装/卸载验收  
-> 代码基线：GitHub 仓库中的 `ScreenTime` 源码  
-> 目的：把当前实现描述到可以交给另一个工程 Agent，从空目录复刻出行为一致的 Windows 应用。
+> 版本：1.0.2  
+> 更新日期：2026-12-28  
+> 状态：v1.0.2 开发实现（事件采集 / 会话 / 读写分离 / 规则分类 / 数据管理 / 设置视图）  
+> 代码基线：GitHub 仓库中的 `ScreenTime` 源码（分支 `feat/v1.0.2`）  
+> 目的：把当前实现描述到可以交给另一个工程 Agent，从空目录复刻出行为一致的 Windows 应用。  
+> 补充：v1.0.2 的 schema、线程模型、IPC 与验收增补见文末第 20 节；UI 视觉与交互基线见仓库根目录 `DESIGN.md`。
 
 ---
 
@@ -281,14 +282,17 @@ flowchart LR
 | 托盘更新线程 | `spawn_tray_updater` | 5 秒 | 更新托盘今日时长和 CPU/内存 |
 | WebView 前端 | `app.js` | 面板可见时主数据 5 秒、系统 2 秒 | 渲染面板；隐藏时停止轮询 |
 
-数据库连接由 `Shared.db: Mutex<Connection>` 串行访问；采集线程每 2 秒刷一次事务，通知线程独立事务。CPU/内存快照用 `Mutex<SysSnapshot>`，页面状态用原子变量。
+v1.0.2 起数据库写操作由独立 writer 线程经 `mpsc` 通道串行执行（采集 Batch 每 2 秒或 200 条、通知、设置、规则、分类、保留期清理）；读侧使用只读连接（WAL 并发读），不再共享 `Mutex<Connection>`。采集线程事件驱动（WinEvent + 会话/电源消息 + 1 秒 tick 对账），心跳落 `heartbeat` 表。CPU/内存快照用 `Mutex<SysSnapshot>`，页面状态用原子变量。详见第 20 节。
 
 ### 4.3 Shared 状态
 
 ```rust
 pub struct Shared {
-    pub db: Mutex<rusqlite::Connection>,
+    pub writer: writer::Writer,
+    pub rules: RwLock<rules::Rules>,
     pub paused: AtomicBool,
+    pub title_capture: AtomicBool,
+    pub notif_paused: AtomicBool,
     pub today_secs: AtomicU64,
     pub sys: Mutex<api::SysSnapshot>,
     pub icons: Arc<icons::IconCache>,
@@ -413,9 +417,9 @@ CREATE TABLE IF NOT EXISTS heartbeat(id INTEGER PRIMARY KEY CHECK(id=1), ts TEXT
 
 说明：
 
-- `settings` 当前用于 `paused`（启动时恢复暂停状态）；`autostart` 也会写入一条记录，但实际是否自启以 HKCU Run 为准。
-- `state` 和 `heartbeat` 已建表，当前版本暂未使用，保留给诊断/后续版本。
-- 不设定期清理；历史数据持续保留。单日数据量很小，长期增长可控。
+- `settings` 当前用于 `paused`（启动时恢复暂停状态）、`title_capture`、`notif_paused`、`retention_days`；`autostart` 也会写入一条记录，但实际是否自启以 HKCU Run 为准。
+- `state` 仍保留未用；`heartbeat` 自 v1.0.2 起由 writer 在启动/flush/退出时写入 `ts/pid/epoch`。
+- v1.0.2（schema v2，`PRAGMA user_version=2`）新增 `sessions`、`categories`、`app_rules` 与 `app_meta.merged_into`，并支持保留期清理；完整定义与迁移方式见第 20.1 节。
 
 ### 5.4 写入规则
 
@@ -1610,7 +1614,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1
 WebView2 本地缓存   %LOCALAPPDATA%\com.liyi.screentime
 WebView2 漫游缓存   %APPDATA%\com.liyi.screentime
 自启注册表          HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ScreenTime
-安装包              src-tauri\target\release\bundle\nsis\ScreenTime_1.0.0_x64-setup.exe
+安装包              src-tauri\target\release\bundle\nsis\ScreenTime_1.0.2_x64-setup.exe
 ```
 
 ## 附录 C：命令速查
@@ -1623,8 +1627,63 @@ npx tauri dev
 npx tauri build
 
 # 静默安装到指定目录（/D 必须最后）
-& ".\ScreenTime_1.0.0_x64-setup.exe" /S /D=D:\Program Files\ScreenTime
+& ".\ScreenTime_1.0.2_x64-setup.exe" /S /D=D:\Program Files\ScreenTime
 
 # 卸载后残留扫描
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
 ```
+
+---
+
+## 20. v1.0.2 变更（事件采集 / 会话 / 读写分离 / 规则分类 / 数据管理 / 设置视图）
+
+### 20.1 数据模型 v2
+
+- `PRAGMA user_version = 2`；旧库（user_version=0 且存在 `usage_minute`）启动时自动迁移，迁移前 `VACUUM INTO` 备份到 `%LOCALAPPDATA%\ScreenTimeData\backups\pre-v2-*.db`。
+- 新增表：
+  - `sessions(id INTEGER PRIMARY KEY, app TEXT NOT NULL, title TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, fg_secs REAL NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'win')`，索引 `idx_sessions_app_time(app, started_at)`；仅记录前台会话；开启标题采集后标题变化切段；启动时收尾崩溃遗留的未关闭会话。
+  - `categories(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, color TEXT)`：只存自定义分类；内置 8 个分类（浏览器/工作/工具/系统/社交/娱乐/游戏/其他）固定不可改删。
+  - `app_rules(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, pattern TEXT NOT NULL, action TEXT NOT NULL, value TEXT, UNIQUE(kind, pattern))`：kind = ignore | allow_bg | category | rename | merge；pattern 为小写 exe 名（缺 `.exe` 自动补全）；仅按 exe 名匹配。
+- `app_meta` 增加 `merged_into TEXT` 列；合并/撤销同步维护。
+- 不建 `web_usage_minute`，本版本不做任何 web 统计。
+- 保留期清理：`retention_days` 默认 0（永久）；可设 ≥30 天；清理 `usage_minute` / `active_minute` / `sessions` / `notifications`，启动时、跨天、修改设置后立即执行。
+
+### 20.2 线程模型与采集
+
+- 采集线程：`SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` + 隐藏消息窗口的 `WTSRegisterSessionNotification` / `WM_POWERBROADCAST`，事件驱动唤醒 + 1 秒 tick 对账；锁屏/睡眠/暂停/空闲关闭当前会话；`elapsed > 10s` 仍按 1s 不补记，dt clamp 0–3s；时钟跳变（墙钟与单调钟偏差 >5s）关闭当前会话、按跳变前时间落盘、重置日/缓存并写日志。
+- writer 线程：所有写操作（采集 Batch、通知、设置、规则、分类、保留期清理）经 `mpsc` 通道串行进入单连接事务；采集每 2 秒或累计 >200 条落盘，锁屏/睡眠/时钟跳变/跨天/退出强制 flush；`heartbeat(id=1)` 在启动、每次 flush、退出时写入 `ts/pid/epoch`。
+- 读侧：`dashboard` / `app_detail` / `get_settings` / 图标 / 托盘更新使用只读连接（WAL 并发读），不阻塞 writer；UI 刷新仍为 5s / 2s / 30s，`visibilitychange` 隐藏即停。
+- 规则读时映射：仪表盘、应用详情、建议、通知来源、托盘今日总时长、导出统一经 `Rules` 映射；ignore 隐藏一切统计/通知；merge → rename → category 可共存；ignore 与 merge 互斥、禁止自合并/链式合并/目标已被合并。
+
+### 20.3 IPC 契约（新增命令）
+
+| 命令 | 参数 | 返回 / 说明 |
+| --- | --- | --- |
+| `set_title_capture` | `enabled: bool` | 立即生效并持久化；默认 false |
+| `set_notif_paused` | `paused: bool` | 暂停/恢复通知采集，不影响时长统计 |
+| `set_retention` | `days: i64` | 0 或 ≥30；立即清理并返回 `{retention_days, pruned:{usage,active,sessions,notifications}}` |
+| `prune_now` | — | 按当前保留期立即清理，返回 `{pruned:{...}}` |
+| `manage_data` | — | 返回 `{rules:[{id,kind,pattern,value}], categories:[{id,name,color,builtin}], apps:[{app,name,category}]}` |
+| `save_rule` | `kind, pattern, value?` | 校验并保存规则（upsert），立即生效；错误以字符串返回 |
+| `delete_rule` | `id` | 删除规则；merge 同时清 `app_meta.merged_into` |
+| `save_category` | `id?, name, color` | 新增/更新自定义分类，校验内置不可覆盖/重名 |
+| `delete_category` | `id` | 删除自定义分类并同步删除引用它的 category 规则 |
+| `confirm_action` | `title, message` | 原生 message confirm（dialog 插件），返回 bool |
+| `export_data` | — | 原生选目录后导出 `summary.csv` + `sessions.csv` + `export.json`（UTF-8 BOM、CSV 公式注入转义、通知不导出） |
+| `backup_data` | — | 原生保存对话框 + `VACUUM INTO` 一致性快照（.db） |
+| `restore_data` | — | 原生选文件 → 完整性/版本校验 → 原生确认 → 自动备份当前库 → 关闭 writer → 替换 db → 重启 |
+| `get_settings` | — | 新增字段 `title_capture`、`notif_paused`、`retention_days` |
+| `dashboard` | 同 v1.0.0 | `apps[]` 新增 `color`（分类颜色）；字段口径不变 |
+
+- CLI：`ScreenTime.exe --export [输出目录]` 无头导出（默认 `文档\ScreenTime\导出-时间戳`）；单实例转发分支同样处理 `--export`。
+- 依赖：新增官方 `tauri-plugin-dialog`（本地系统对话框，无网络请求）；`tauri.conf.json` 收紧 CSP 为最小策略（保留内联样式与 `data:` 图标）。
+
+### 20.4 验收清单（v1.0.2）
+
+- `cargo test` 全绿：覆盖 v1→v2 迁移、upsert、桶聚合/sel 过滤、规则映射、建议规则、dt/时钟、通知解析、CSV 转义、保留期清理、合并撤销。
+- `cargo build --release` 通过；`node --check ui/app.js` 通过。
+- 旧库升级后历史总量/应用列表/有效日/建议口径一致（允许秒级误差），迁移前自动备份存在。
+- 事件驱动切换 <100ms 记录；休眠/锁屏不补记；时钟跳变日志有记录。
+- 规则：忽略隐藏、允许后台生效、合并统计与撤销、改名/改分类生效；规则/分类仅在设置视图管理。
+- 导出/备份/恢复往返一致；CSV 无公式注入；保留期清理正确；卸载前 NSIS 提示导出；`verify.ps1` 残留扫描目标全 0。
+- 隐私：`Cargo.toml` 无 HTTP 客户端依赖；窗口标题默认不采集；无新增联网行为。

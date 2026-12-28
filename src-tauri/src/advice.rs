@@ -1,4 +1,5 @@
-use crate::{dash, db, notifier};
+use crate::rules::Rules;
+use crate::dash;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -9,6 +10,7 @@ fn item(level: &str, title: String, text: String) -> Value {
 
 pub fn build(
     conn: &Connection,
+    rules: &Rules,
     today: &str,
     day_from: &str,
     day_to: &str,
@@ -25,17 +27,23 @@ pub fn build(
 
     let mut items: Vec<Value> = Vec::new();
 
-    // Per-app totals inside the selected window.
-    let mut apps: Vec<(String, f64)> = Vec::new();
+    // Per-app totals inside the selected window (mapped through rules).
+    let mut app_map: HashMap<String, f64> = HashMap::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT app, SUM(fg) FROM usage_minute WHERE day>=?1 AND day<=?2 GROUP BY app ORDER BY SUM(fg) DESC",
+        "SELECT app, SUM(fg) FROM usage_minute WHERE day>=?1 AND day<=?2 GROUP BY app",
     ) {
         if let Ok(rows) = stmt.query_map(params![day_from, day_to], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
         }) {
-            apps = rows.flatten().collect();
+            for (app, fg) in rows.flatten() {
+                if let Some(mapped) = rules.map_app(&app) {
+                    *app_map.entry(mapped).or_insert(0.0) += fg;
+                }
+            }
         }
     }
+    let mut apps: Vec<(String, f64)> = app_map.into_iter().collect();
+    apps.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let window_total: f64 = apps.iter().map(|a| a.1).sum();
 
     // Baseline: mean per app over the 7 days before the window.
@@ -46,15 +54,16 @@ pub fn build(
     let mut base_days: i64 = 0;
     let mut base_app: HashMap<String, f64> = HashMap::new();
     if !base_start.is_empty() {
-        let mut stmt = conn
-            .prepare("SELECT app, SUM(fg) FROM usage_minute WHERE day>=?1 AND day<?2 GROUP BY app")
-            .ok();
-        if let Some(s) = stmt.as_mut() {
-            if let Ok(rows) = s.query_map(params![base_start, day_from], |r| {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT app, SUM(fg) FROM usage_minute WHERE day>=?1 AND day<?2 GROUP BY app",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![base_start, day_from], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
             }) {
                 for (app, total) in rows.flatten() {
-                    base_app.insert(app, total);
+                    if let Some(mapped) = rules.map_app(&app) {
+                        *base_app.entry(mapped).or_insert(0.0) += total;
+                    }
                 }
             }
         }
@@ -79,7 +88,7 @@ pub fn build(
     if let Some((app, total, base)) = spikes.first() {
         items.push(item(
             "warn",
-            format!("{} 用量明显偏高", db::display_name(app)),
+            format!("{} 用量明显偏高", rules.display_name(app)),
             format!(
                 "本次统计 {}，是过去 7 天日均 {} 的 {:.1} 倍。",
                 dash::fmt_duration(*total),
@@ -89,26 +98,26 @@ pub fn build(
         ));
     }
 
-    // Rule: late night usage.
-    let late_total: f64 = conn
-        .query_row(
-            "SELECT SUM(fg) FROM usage_minute WHERE day>=?1 AND day<=?2 AND substr(ts,12,2) >= '22'",
-            params![day_from, day_to],
-            |r| Ok(r.get::<_, Option<f64>>(0)?.unwrap_or(0.0)),
-        )
-        .unwrap_or(0.0);
-    let late_fun: f64 = apps
-        .iter()
-        .filter(|(a, _)| db::is_entertainment(a))
-        .map(|(a, _)| {
-            conn.query_row(
-                "SELECT SUM(fg) FROM usage_minute WHERE day>=?1 AND day<=?2 AND app=?3 AND substr(ts,12,2) >= '22'",
-                params![day_from, day_to, a],
-                |r| Ok(r.get::<_, Option<f64>>(0)?.unwrap_or(0.0)),
-            )
-            .unwrap_or(0.0)
-        })
-        .sum();
+    // Rule: late night usage (mapped; ignore filtered).
+    let mut late_total = 0.0f64;
+    let mut late_fun = 0.0f64;
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT app, fg FROM usage_minute WHERE day>=?1 AND day<=?2 AND substr(ts,12,2) >= '22'",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![day_from, day_to], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+        }) {
+            for (app, fg) in rows.flatten() {
+                let Some(mapped) = rules.map_app(&app) else {
+                    continue;
+                };
+                late_total += fg;
+                if rules.is_entertainment(&mapped) {
+                    late_fun += fg;
+                }
+            }
+        }
+    }
     if late_total >= 3600.0 || late_fun >= 2700.0 {
         items.push(item(
             "warn",
@@ -121,29 +130,29 @@ pub fn build(
         ));
     }
 
-    // Rule: notification pressure.
-    let notif_total: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM notifications WHERE substr(ts,1,10)>=?1 AND substr(ts,1,10)<=?2",
-            params![day_from, day_to],
-            |r| r.get::<_, i64>(0),
-        )
-        .unwrap_or(0);
-    if notif_total >= 25 {
-        let mut top_app = String::new();
-        let mut top_count: i64 = 0;
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT app, COUNT(*) FROM notifications WHERE substr(ts,1,10)>=?1 AND substr(ts,1,10)<=?2 GROUP BY app ORDER BY 2 DESC LIMIT 1",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![day_from, day_to], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            }) {
-                if let Some((a, c)) = rows.flatten().next() {
-                    top_app = a;
-                    top_count = c;
+    // Rule: notification pressure (mapped; ignore filtered).
+    let mut notif_total: i64 = 0;
+    let mut notif_by_app: HashMap<String, i64> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT app FROM notifications WHERE substr(ts,1,10)>=?1 AND substr(ts,1,10)<=?2",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![day_from, day_to], |r| r.get::<_, String>(0)) {
+            for app in rows.flatten() {
+                if let Some(mapped) = rules.map_app(&app) {
+                    notif_total += 1;
+                    *notif_by_app.entry(mapped).or_insert(0) += 1;
                 }
             }
         }
+    }
+    if notif_total >= 25 {
+        let top = notif_by_app
+            .iter()
+            .max_by_key(|(_, c)| **c)
+            .map(|(a, c)| (a.clone(), *c))
+            .unwrap_or_default();
+        let top_app = top.0;
+        let top_count = top.1;
         if top_count as f64 / notif_total as f64 >= 0.4 {
             items.push(item(
                 "info",
@@ -151,7 +160,7 @@ pub fn build(
                 format!(
                     "本次统计共 {} 条通知，其中「{}」占 {} 条（{:.0}%）。可以只静音这一个来源。",
                     notif_total,
-                    notifier::notif_name(&top_app),
+                    rules.notif_name(&top_app),
                     top_count,
                     top_count as f64 / notif_total as f64 * 100.0
                 ),
@@ -165,26 +174,38 @@ pub fn build(
         }
     }
 
-    // Rule: background hog.
+    // Rule: background hog (mapped).
+    let mut bg_map: HashMap<String, (f64, f64)> = HashMap::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT app, SUM(bg), SUM(fg) FROM usage_minute WHERE day>=?1 AND day<=?2 GROUP BY app HAVING SUM(bg)>=7200 AND SUM(fg)<600",
+        "SELECT app, SUM(bg), SUM(fg) FROM usage_minute WHERE day>=?1 AND day<=?2 GROUP BY app",
     ) {
         if let Ok(rows) = stmt.query_map(params![day_from, day_to], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, f64>(2)?,
+            ))
         }) {
-            if let Some((app, bg, fg)) = rows.flatten().next() {
-                items.push(item(
-                    "info",
-                    "有软件长期在后台".to_string(),
-                    format!(
-                        "「{}」后台 {}，前台仅 {}。如果不用，退出它更省电。",
-                        db::display_name(&app),
-                        dash::fmt_duration(bg),
-                        dash::fmt_duration(fg)
-                    ),
-                ));
+            for (app, bg, fg) in rows.flatten() {
+                if let Some(mapped) = rules.map_app(&app) {
+                    let e = bg_map.entry(mapped).or_insert((0.0, 0.0));
+                    e.0 += bg;
+                    e.1 += fg;
+                }
             }
         }
+    }
+    if let Some((app, (bg, fg))) = bg_map.into_iter().find(|(_, (bg, fg))| *bg >= 7200.0 && *fg < 600.0) {
+        items.push(item(
+            "info",
+            "有软件长期在后台".to_string(),
+            format!(
+                "「{}」后台 {}，前台仅 {}。如果不用，退出它更省电。",
+                rules.display_name(&app),
+                dash::fmt_duration(bg),
+                dash::fmt_duration(fg)
+            ),
+        ));
     }
 
     // Rule: total shift vs baseline.
@@ -211,8 +232,12 @@ pub fn build(
     if let Some((app, total)) = apps.iter().find(|a| a.1 >= 14400.0) {
         items.push(item(
             "warn",
-            format!("{} 单次用量很长", db::display_name(app)),
-            format!("本次统计 {} 集中在「{}」。建议每小时起身活动一下。", dash::fmt_duration(*total), db::display_name(app)),
+            format!("{} 单次用量很长", rules.display_name(app)),
+            format!(
+                "本次统计 {} 集中在「{}」。建议每小时起身活动一下。",
+                dash::fmt_duration(*total),
+                rules.display_name(app)
+            ),
         ));
     }
 
@@ -239,4 +264,49 @@ pub fn build(
         "message": format!("基于近 {} 天真实记录", days_valid),
         "today": today,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE usage_minute(ts TEXT, day TEXT, app TEXT, fg REAL, bg REAL, opens INTEGER);
+             CREATE TABLE active_minute(ts TEXT, seconds REAL);
+             CREATE TABLE notifications(id TEXT, ts TEXT, aumid TEXT, app TEXT, title TEXT, kind TEXT);
+             CREATE TABLE app_rules(id INTEGER PRIMARY KEY, kind TEXT, pattern TEXT, action TEXT, value TEXT);
+             CREATE TABLE categories(id INTEGER PRIMARY KEY, name TEXT, color TEXT);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn locked_below_three_valid_days() {
+        let conn = memory_conn();
+        let rules = Rules::default();
+        let v = build(&conn, &rules, "2026-12-28", "2026-12-28", "2026-12-28", 2);
+        assert_eq!(v["locked"], true);
+        assert!(v["items"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn spike_rule_respects_ignore_and_rename() {
+        let conn = memory_conn();
+        conn.execute_batch(
+            "INSERT INTO active_minute VALUES('2026-12-20 10:00', 600),('2026-12-21 10:00', 600),('2026-12-22 10:00', 600);
+             INSERT INTO usage_minute VALUES('2026-12-28 10:00','2026-12-28','a.exe',3600,0,1);
+             INSERT INTO usage_minute VALUES('2026-12-20 10:00','2026-12-20','a.exe',600,0,1);
+             INSERT INTO usage_minute VALUES('2026-12-21 10:00','2026-12-21','a.exe',600,0,1);
+             INSERT INTO usage_minute VALUES('2026-12-22 10:00','2026-12-22','a.exe',600,0,1);
+             INSERT INTO app_rules(kind,pattern,action,value) VALUES('rename','a.exe','rename','我的应用');",
+        )
+        .unwrap();
+        let rules = Rules::load(&conn);
+        let v = build(&conn, &rules, "2026-12-28", "2026-12-28", "2026-12-28", 3);
+        let items = v["items"].as_array().unwrap();
+        assert!(items.iter().any(|i| i["title"].as_str().unwrap_or("").contains("我的应用")));
+    }
 }

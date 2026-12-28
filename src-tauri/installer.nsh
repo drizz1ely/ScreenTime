@@ -9,6 +9,10 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ; Warn before deleting history (silent uninstall skips the prompt).
+  IfSilent +3
+  MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "卸载将删除 ScreenTime 的全部历史数据，且不可恢复。$\r$\n建议先在应用「设置 → 数据」导出或备份。$\r$\n$\r$\n仍要继续卸载吗？" IDOK +2
+  Abort
   ; Stop the running instance (and its WebView2 children) first so file
   ; handles are released before data/cache directories are removed.
   nsExec::ExecToLog 'taskkill /F /T /IM ScreenTime.exe'

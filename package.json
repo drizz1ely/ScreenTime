@@ -1,12 +1,12 @@
 {
   "name": "screentime",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Screen time tracker (Tauri 2)",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lyPersonalGit/ScreenTime.git"
+    "url": "https://github.com/drizz1ely/ScreenTime.git"
   },
   "scripts": {
     "dev": "tauri dev",

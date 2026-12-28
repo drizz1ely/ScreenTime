@@ -1,4 +1,8 @@
-use crate::{db, paths, win, Shared};
+use crate::db::{self, SessionRow};
+use crate::paths;
+use crate::win::{self, CaptureEvent};
+use crate::writer::Batch;
+use crate::Shared;
 use chrono::Local;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -34,33 +38,8 @@ const EXCLUDED: &[&str] = &[
     "openconsole.exe",
 ];
 
-const BACKGROUND_WHITELIST: &[&str] = &[
-    "wechat.exe",
-    "weixin.exe",
-    "qq.exe",
-    "tim.exe",
-    "feishu.exe",
-    "lark.exe",
-    "dingtalk.exe",
-    "telegram.exe",
-    "discord.exe",
-    "slack.exe",
-    "cloudmusic.exe",
-    "qqmusic.exe",
-    "spotify.exe",
-    "thunder.exe",
-    "qbittorrent.exe",
-    "idman.exe",
-    "utorrent.exe",
-    "steam.exe",
-];
-
 fn is_excluded(app: &str) -> bool {
     EXCLUDED.iter().any(|e| e.eq_ignore_ascii_case(app))
-}
-
-fn is_bg_whitelist(app: &str) -> bool {
-    BACKGROUND_WHITELIST.iter().any(|e| e.eq_ignore_ascii_case(app))
 }
 
 struct Acc {
@@ -83,42 +62,81 @@ impl Acc {
     }
 }
 
+struct CurrentSession {
+    app: String,
+    title: Option<String>,
+    started_at: i64,
+    fg_secs: f64,
+}
+
 fn add(acc: &mut Acc, ts: &str, app: &str, fg: f64, bg: f64, opens: i64) {
-    let e = acc.usage.entry((ts.to_string(), app.to_string())).or_insert((0.0, 0.0, 0));
+    let e = acc
+        .usage
+        .entry((ts.to_string(), app.to_string()))
+        .or_insert((0.0, 0.0, 0));
     e.0 += fg;
     e.1 += bg;
     e.2 += opens;
 }
 
-fn flush(shared: &Arc<Shared>, acc: &mut Acc) {
-    if acc.usage.is_empty() && acc.active.is_empty() {
+fn close_current(
+    current: &mut Option<CurrentSession>,
+    pending: &mut Vec<SessionRow>,
+    now_ms: i64,
+) {
+    if let Some(s) = current.take() {
+        pending.push(SessionRow {
+            app: s.app,
+            title: s.title,
+            started_at: s.started_at,
+            ended_at: Some(now_ms),
+            fg_secs: s.fg_secs,
+            source: "win".to_string(),
+        });
+    }
+}
+
+fn flush(
+    shared: &Arc<Shared>,
+    acc: &mut Acc,
+    pending_sessions: &mut Vec<SessionRow>,
+    current: &Option<CurrentSession>,
+    heartbeat_ts: i64,
+) {
+    let mut sessions = std::mem::take(pending_sessions);
+    if let Some(s) = current {
+        sessions.push(SessionRow {
+            app: s.app.clone(),
+            title: s.title.clone(),
+            started_at: s.started_at,
+            ended_at: None,
+            fg_secs: s.fg_secs,
+            source: "win".to_string(),
+        });
+    }
+    if acc.usage.is_empty()
+        && acc.active.is_empty()
+        && acc.paths.is_empty()
+        && sessions.is_empty()
+        && heartbeat_ts == 0
+    {
         return;
     }
-    let usage = std::mem::take(&mut acc.usage);
-    let active = std::mem::take(&mut acc.active);
-    let app_paths = std::mem::take(&mut acc.paths);
-    let mut guard = match shared.db.lock() {
-        Ok(g) => g,
-        Err(_) => return,
+    let batch = Batch {
+        usage: std::mem::take(&mut acc.usage)
+            .into_iter()
+            .map(|((ts, app), (fg, bg, opens))| (ts, app, fg, bg, opens))
+            .collect(),
+        active: std::mem::take(&mut acc.active).into_iter().collect(),
+        paths: std::mem::take(&mut acc.paths).into_iter().collect(),
+        sessions,
+        heartbeat: if heartbeat_ts > 0 {
+            Some(heartbeat_ts)
+        } else {
+            None
+        },
     };
-    let conn = &mut *guard;
-    let now = Local::now().format("%Y-%m-%d %H:%M").to_string();
-    let res = (|| -> rusqlite::Result<()> {
-        let tx = conn.transaction()?;
-        for ((ts, app), (fg, bg, opens)) in &usage {
-            db::upsert_usage(&tx, ts, app, *fg, *bg, *opens)?;
-        }
-        for (ts, secs) in &active {
-            db::upsert_active(&tx, ts, *secs)?;
-        }
-        for (app, path) in &app_paths {
-            db::remember_app(&tx, app, path, &now)?;
-        }
-        tx.commit()
-    })();
-    if let Err(e) = res {
-        paths::log(&format!("flush error: {e}"));
-    }
+    shared.writer.send_batch(batch);
 }
 
 fn resolve_app(
@@ -150,7 +168,7 @@ fn resolve_app(
 
 fn load_today_apps(shared: &Arc<Shared>, day: &str) -> HashSet<String> {
     let mut set = HashSet::new();
-    if let Ok(conn) = shared.db.lock() {
+    if let Ok(conn) = db::open_readonly() {
         if let Ok(mut stmt) = conn.prepare("SELECT DISTINCT app FROM usage_minute WHERE day=?1") {
             if let Ok(rows) = stmt.query_map(rusqlite::params![day], |r| r.get::<_, String>(0)) {
                 for row in rows.flatten() {
@@ -159,55 +177,123 @@ fn load_today_apps(shared: &Arc<Shared>, day: &str) -> HashSet<String> {
             }
         }
     }
+    let _ = shared;
     set
 }
 
 fn run(shared: Arc<Shared>) {
     paths::log("collector started");
-    let mut acc = Acc::new(Local::now().format("%Y-%m-%d").to_string());
+    let start_day = Local::now().format("%Y-%m-%d").to_string();
+    let mut acc = Acc::new(start_day.clone());
+    for app in load_today_apps(&shared, &start_day) {
+        acc.today_apps.insert(app);
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<CaptureEvent>();
+    win::spawn_capture_hooks(tx);
+
     let mut cache: HashMap<u32, (String, Option<String>, Instant)> = HashMap::new();
     let mut bg_names: HashSet<String> = HashSet::new();
     let mut bg_paths: HashMap<String, String> = HashMap::new();
     let mut last_fg: Option<String> = None;
-    let mut tick: u64 = 0;
+    let mut current: Option<CurrentSession> = None;
+    let mut pending_sessions: Vec<SessionRow> = Vec::new();
+    let mut locked = false;
     let mut last_flush = Instant::now();
     let mut last_tick = Instant::now();
+    let mut last_bg_scan = Instant::now() - Duration::from_secs(10);
+    let mut last_sys_sample = Instant::now() - Duration::from_secs(10);
+    let mut last_cache_clean = Instant::now();
+    let mut last_wall_ms = Local::now().timestamp_millis();
+    let mut today_frac = 0.0f64;
     let own = win::own_pid();
 
-    for app in load_today_apps(&shared, &acc.day) {
-        acc.today_apps.insert(app);
-    }
-
     loop {
-        std::thread::sleep(Duration::from_millis(1000));
-        let elapsed = last_tick.elapsed().as_secs_f64();
-        // After sleep/hibernate or a long stall, do not credit the gap.
-        let dt = if elapsed > 10.0 { 1.0 } else { elapsed.clamp(0.0, 3.0) };
+        let wait = Duration::from_millis(1000).saturating_sub(last_tick.elapsed());
+        let ev = rx.recv_timeout(wait);
+        match ev {
+            Ok(CaptureEvent::Lock) | Ok(CaptureEvent::Suspend) => {
+                close_current(&mut current, &mut pending_sessions, last_wall_ms);
+                flush(&shared, &mut acc, &mut pending_sessions, &current, Local::now().timestamp());
+                locked = true;
+                last_fg = None;
+                last_tick = Instant::now();
+                last_wall_ms = Local::now().timestamp_millis();
+                continue;
+            }
+            Ok(CaptureEvent::Unlock) | Ok(CaptureEvent::Resume) => {
+                locked = false;
+                last_fg = None;
+                last_tick = Instant::now();
+                last_wall_ms = Local::now().timestamp_millis();
+                continue;
+            }
+            Ok(CaptureEvent::Foreground) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(wait);
+            }
+        }
+
+        let mono_elapsed = last_tick.elapsed();
+        let wall_ms = Local::now().timestamp_millis();
+        let wall_delta = wall_ms - last_wall_ms;
+        let mono_ms = mono_elapsed.as_millis() as i64;
+        if (wall_delta - mono_ms).abs() > 5000 {
+            paths::log(&format!(
+                "clock jump detected: old_ms={} new_ms={} delta_ms={}",
+                last_wall_ms, wall_ms, wall_delta
+            ));
+            close_current(&mut current, &mut pending_sessions, last_wall_ms);
+            flush(&shared, &mut acc, &mut pending_sessions, &current, wall_ms / 1000);
+            let new_day = Local::now().format("%Y-%m-%d").to_string();
+            let old_day = acc.day.clone();
+            acc = Acc::new(new_day.clone());
+            if new_day != old_day {
+                today_frac = 0.0;
+                shared.today_secs.store(0, Ordering::Relaxed);
+            }
+            for app in load_today_apps(&shared, &new_day) {
+                acc.today_apps.insert(app);
+            }
+            cache.clear();
+            last_fg = None;
+            last_tick = Instant::now();
+            last_wall_ms = wall_ms;
+            continue;
+        }
+        last_wall_ms = wall_ms;
+
+        let dt = if mono_elapsed.as_secs_f64() > 10.0 {
+            1.0
+        } else {
+            mono_elapsed.as_secs_f64().clamp(0.0, 3.0)
+        };
         last_tick = Instant::now();
-        tick += 1;
+
         let now = Local::now();
-        // Real heartbeat: if this thread ever dies, get_settings reports the
-        // collector as not running after 15 seconds.
+        let ts = now.format("%Y-%m-%d %H:%M").to_string();
+        let day = now.format("%Y-%m-%d").to_string();
         shared
             .collector_beat
             .store(now.timestamp(), Ordering::Relaxed);
-        let ts = now.format("%Y-%m-%d %H:%M").to_string();
-        let day = now.format("%Y-%m-%d").to_string();
+
         if day != acc.day {
-            flush(&shared, &mut acc);
+            close_current(&mut current, &mut pending_sessions, wall_ms);
+            flush(&shared, &mut acc, &mut pending_sessions, &current, now.timestamp());
             acc = Acc::new(day.clone());
             cache.clear();
             last_fg = None;
+            today_frac = 0.0;
             shared.today_secs.store(0, Ordering::Relaxed);
-            for app in load_today_apps(&shared, &acc.day) {
+            for app in load_today_apps(&shared, &day) {
                 acc.today_apps.insert(app);
             }
         }
 
         let paused = shared.paused.load(Ordering::Relaxed);
-        let active = !paused && win::idle_ms() < 300_000;
+        let active = !paused && !locked && win::idle_ms() < 300_000;
 
         let mut fg_app: Option<String> = None;
+        let mut fg_hwnd: Option<HWND> = None;
         if active {
             if let Some(hwnd) = win::foreground_window() {
                 let pid = win::window_pid(hwnd);
@@ -218,56 +304,93 @@ fn run(shared: Arc<Shared>) {
                                 acc.paths.insert(app.clone(), p.clone());
                             }
                             fg_app = Some(app);
+                            fg_hwnd = Some(hwnd);
                         }
                     }
                 }
             }
         }
+
         if active {
-            // "在电脑前" counts every active second, even when the desktop or
-            // our own panel owns the foreground window.
             *acc.active.entry(ts.clone()).or_insert(0.0) += dt;
         }
+
         if let Some(app) = &fg_app {
-            // "打开次数" means entering the app from another app, not every
-            // transient window handle. This keeps the number stable.
-            let opens = if last_fg.as_deref() != Some(app.as_str()) { 1 } else { 0 };
+            let opens = if last_fg.as_deref() != Some(app.as_str()) {
+                1
+            } else {
+                0
+            };
+            let title = if shared.title_capture.load(Ordering::Relaxed) {
+                fg_hwnd.and_then(win::window_title)
+            } else {
+                None
+            };
+            let session_changed = match &current {
+                Some(s) => s.app != *app || s.title != title,
+                None => true,
+            };
+            if session_changed {
+                close_current(&mut current, &mut pending_sessions, wall_ms);
+                current = Some(CurrentSession {
+                    app: app.clone(),
+                    title: title.clone(),
+                    started_at: wall_ms,
+                    fg_secs: 0.0,
+                });
+            }
+            if let Some(s) = current.as_mut() {
+                s.fg_secs += dt;
+            }
             add(&mut acc, &ts, app, dt, 0.0, opens);
             acc.today_apps.insert(app.clone());
-            shared
-                .today_secs
-                .fetch_add(dt.round() as u64, Ordering::Relaxed);
+            today_frac += dt;
+            if today_frac >= 1.0 {
+                let whole = today_frac.floor();
+                shared
+                    .today_secs
+                    .fetch_add(whole as u64, Ordering::Relaxed);
+                today_frac -= whole;
+            }
             last_fg = Some(app.clone());
         } else {
+            close_current(&mut current, &mut pending_sessions, wall_ms);
             last_fg = None;
         }
 
-        if tick % 3 == 0 {
+        if active && last_bg_scan.elapsed() >= Duration::from_secs(3) {
+            last_bg_scan = Instant::now();
             bg_names = win::running_exe_names();
+            let rules = shared.rules.read().ok().map(|r| r.clone());
+            let needed: HashSet<String> = bg_names
+                .iter()
+                .filter(|n| {
+                    acc.today_apps.contains(n.as_str())
+                        || rules
+                            .as_ref()
+                            .map(|r| r.is_bg_allowed(n.as_str()))
+                            .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            if needed.is_empty() {
+                bg_paths.clear();
+            } else {
+                bg_paths = win::running_exe_paths_for(&needed);
+            }
         }
         if active {
-            if tick % 3 == 0 {
-                // Resolve paths only for processes that will actually be
-                // counted. While paused/idle this block never runs.
-                let needed: HashSet<String> = bg_names
-                    .iter()
-                    .filter(|n| {
-                        acc.today_apps.contains(n.as_str()) || is_bg_whitelist(n.as_str())
-                    })
-                    .cloned()
-                    .collect();
-                if needed.is_empty() {
-                    bg_paths.clear();
-                } else {
-                    bg_paths = win::running_exe_paths_for(&needed);
-                }
-            }
+            let rules = shared.rules.read().ok().map(|r| r.clone());
             let fg = fg_app.as_deref().unwrap_or("");
             for name in &bg_names {
                 if name == fg || is_excluded(name) {
                     continue;
                 }
-                if acc.today_apps.contains(name) || is_bg_whitelist(name) {
+                let allowed_bg = rules
+                    .as_ref()
+                    .map(|r| r.is_bg_allowed(name.as_str()))
+                    .unwrap_or(false);
+                if acc.today_apps.contains(name) || allowed_bg {
                     add(&mut acc, &ts, name, 0.0, dt, 0);
                     acc.today_apps.insert(name.clone());
                     if let Some(p) = bg_paths.get(name) {
@@ -277,22 +400,50 @@ fn run(shared: Arc<Shared>) {
             }
         }
 
-        if let Some(cpu) = win::cpu_percent() {
-            let (sc, sm) = win::self_usage();
-            if let Some((used, total)) = win::memory() {
-                if let Ok(mut s) = shared.sys.lock() {
-                    s.push(cpu, used, total, sc, sm);
+        if last_sys_sample.elapsed() >= Duration::from_secs(1) {
+            last_sys_sample = Instant::now();
+            if let Some(cpu) = win::cpu_percent() {
+                let (sc, sm) = win::self_usage();
+                if let Some((used, total)) = win::memory() {
+                    if let Ok(mut s) = shared.sys.lock() {
+                        s.push(cpu, used, total, sc, sm);
+                    }
                 }
             }
         }
 
-        if last_flush.elapsed() >= Duration::from_secs(2) {
+        let pending_items = acc.usage.len()
+            + acc.active.len()
+            + acc.paths.len()
+            + pending_sessions.len()
+            + if current.is_some() { 1 } else { 0 };
+        if last_flush.elapsed() >= Duration::from_secs(2) || pending_items > 200 {
             last_flush = Instant::now();
-            flush(&shared, &mut acc);
+            flush(
+                &shared,
+                &mut acc,
+                &mut pending_sessions,
+                &current,
+                Local::now().timestamp(),
+            );
         }
 
-        if tick % 60 == 0 && cache.len() > 400 {
-            cache.clear();
+        if last_cache_clean.elapsed() >= Duration::from_secs(60) {
+            last_cache_clean = Instant::now();
+            if cache.len() > 400 {
+                cache.clear();
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dt_clamps_long_gaps_and_short_intervals() {
+        let calc = |secs: f64| if secs > 10.0 { 1.0 } else { secs.clamp(0.0, 3.0) };
+        assert_eq!(calc(3600.0), 1.0);
+        assert_eq!(calc(0.2), 0.2);
+        assert_eq!(calc(8.0), 3.0);
     }
 }
