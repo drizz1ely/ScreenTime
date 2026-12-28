@@ -2,7 +2,7 @@
 name = "screentime"
 version = "1.0.2"
 description = "Screen time tracker for Windows"
-authors = ["liyi"]
+authors = ["drizz1ely"]
 license = "MIT"
 repository = "https://github.com/drizz1ely/ScreenTime"
 edition = "2021"
