@@ -102,6 +102,7 @@ npx tauri build
 ScreenTime/
   README.md
   LICENSE
+  DESIGN.md                    UI 设计系统规范（tokens / 布局 / 关键状态）
   assets/readme/               README 视觉素材
   docs/
     SPEC.md                    完整设计与复刻方案
@@ -132,7 +133,7 @@ ScreenTime/
 
 ## 设计文档
 
-完整架构、采集算法、数据库结构、IPC 契约、UI 规范、安装卸载流程和复刻清单见 [docs/SPEC.md](docs/SPEC.md)。
+完整架构、采集算法、数据库结构、IPC 契约、安装卸载流程和复刻清单见 [docs/SPEC.md](docs/SPEC.md)；UI 设计系统（tokens、布局骨架与关键状态）见 [DESIGN.md](DESIGN.md)。
 
 ## License
 
