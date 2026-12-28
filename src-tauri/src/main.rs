@@ -142,7 +142,9 @@ fn main() {
         icons: Arc::new(icons::IconCache::new()),
         started_at: chrono::Local::now().timestamp(),
         version: env!("CARGO_PKG_VERSION"),
-        collector_beat: AtomicI64::new(0),
+        // Consider the collector alive from startup; its first tick may arrive
+        // slightly after the UI's initial get_settings call.
+        collector_beat: AtomicI64::new(chrono::Local::now().timestamp()),
         ui_ready: AtomicBool::new(false),
         show_requested: AtomicBool::new(!is_autostart),
         window_shown: AtomicBool::new(false),

@@ -190,6 +190,9 @@ fn run(shared: Arc<Shared>) {
     }
     let (tx, rx) = std::sync::mpsc::channel::<CaptureEvent>();
     win::spawn_capture_hooks(tx);
+    shared
+        .collector_beat
+        .store(Local::now().timestamp(), Ordering::Relaxed);
 
     let mut cache: HashMap<u32, (String, Option<String>, Instant)> = HashMap::new();
     let mut bg_names: HashSet<String> = HashSet::new();

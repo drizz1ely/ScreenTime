@@ -129,7 +129,15 @@ pub fn export_to_dir(conn: &Connection, dir: &Path) -> Result<ExportResult, Stri
     // sessions detail: title only when captured, notification titles never exported.
     let mut sessions_csv = String::from("\u{feff}app,name,title,started_at,ended_at,fg_secs,source\n");
     let mut sessions_json = Vec::new();
-    {
+    let has_sessions: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='sessions'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0;
+    if has_sessions {
         let mut stmt = conn
             .prepare("SELECT app, title, started_at, ended_at, fg_secs, source FROM sessions ORDER BY started_at")
             .map_err(|e| e.to_string())?;
@@ -253,6 +261,22 @@ mod tests {
         assert_eq!(csv_field("@cmd"), "'@cmd");
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("a\"b"), "\"a\"\"b\"");
+    }
+
+    #[test]
+    fn exports_v1_database_without_sessions_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE usage_minute(ts TEXT, day TEXT, app TEXT, fg REAL, bg REAL, opens INTEGER);
+             INSERT INTO usage_minute VALUES('2026-12-28 10:00','2026-12-28','chrome.exe',30,0,1);",
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("screentime_export_v1_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let res = export_to_dir(&conn, &dir).unwrap();
+        assert_eq!(res.summary_rows, 1);
+        assert_eq!(res.session_rows, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
