@@ -16,8 +16,6 @@ if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 Copy-Item $exe (Join-Path $stage 'ScreenTime.exe')
-Copy-Item (Join-Path $root 'README.md') (Join-Path $stage 'README.md')
-Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE')
 
 $zip = Join-Path $dist "ScreenTime_${Version}_x64-portable.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
@@ -26,7 +24,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zipStream = [System.IO.File]::Open($zip, [System.IO.FileMode]::Create)
 $archive = New-Object System.IO.Compression.ZipArchive($zipStream, [System.IO.Compression.ZipArchiveMode]::Create)
 try {
-    foreach ($name in @('ScreenTime.exe', 'README.md', 'LICENSE')) {
+    foreach ($name in @('ScreenTime.exe')) {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $archive,
             (Join-Path $stage $name),
@@ -39,11 +37,11 @@ try {
     $zipStream.Dispose()
 }
 
-# Verify layout: ScreenTime/ScreenTime.exe, README.md, LICENSE
+# Verify layout: ScreenTime/ScreenTime.exe
 $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
 try {
     $entries = @($archive.Entries | ForEach-Object { $_.FullName })
-    foreach ($required in @('ScreenTime/ScreenTime.exe', 'ScreenTime/README.md', 'ScreenTime/LICENSE')) {
+    foreach ($required in @('ScreenTime/ScreenTime.exe')) {
         if ($entries -notcontains $required) {
             throw "便携包缺少条目：$required（实际：$($entries -join ', ')）"
         }
