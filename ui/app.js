@@ -502,11 +502,24 @@ function drawSpark(s) {
   draw(cpus, primary);
 }
 
+function applyTheme(mode) {
+  const m = mode === "light" || mode === "dark" ? mode : "system";
+  document.documentElement.setAttribute("data-theme", m);
+  try {
+    window.localStorage.setItem("screentime-theme", m);
+  } catch (e) {
+    /* ignore storage failures */
+  }
+  return m;
+}
+
 async function loadSettings() {
   if (!invoke) return;
   try {
     state.settings = await invoke("get_settings");
     const s = state.settings;
+    const theme = applyTheme(s.theme || "system");
+    $("themeSelect").value = theme;
     $("pauseSwitch").setAttribute("aria-checked", s.paused ? "false" : "true");
     $("captureStateText").textContent = s.paused ? "已暂停" : "采集中";
     $("autostartSwitch").setAttribute("aria-checked", s.autostart ? "true" : "false");
@@ -767,6 +780,21 @@ async function saveCategory() {
 }
 
 function bindSettingsEvents() {
+  $("themeSelect").addEventListener("change", async () => {
+    if (!invoke) return;
+    const mode = $("themeSelect").value;
+    try {
+      const res = await invoke("set_theme", { mode });
+      applyTheme(res && res.theme ? res.theme : mode);
+      await refreshSystem();
+      if (state.view === "panel") await refresh();
+      else if (state.expanded) await loadDetail(state.expanded);
+      toast("主题已切换");
+    } catch (e) {
+      toast("切换主题失败：" + errorText(e));
+      loadSettings();
+    }
+  });
   $("titleCaptureSwitch").addEventListener("click", async () => {
     if (!invoke) return;
     const next = $("titleCaptureSwitch").getAttribute("aria-checked") !== "true";

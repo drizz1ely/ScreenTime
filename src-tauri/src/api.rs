@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Manager, State, Theme};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 pub struct SysSnapshot {
@@ -176,9 +176,15 @@ pub fn get_settings(state: State<'_, Arc<Shared>>) -> Value {
         .and_then(|c| db::get_setting(&c, "retention_days"))
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    let theme = db::open_readonly()
+        .ok()
+        .and_then(|c| db::get_setting(&c, "theme"))
+        .filter(|v| matches!(v.as_str(), "system" | "light" | "dark"))
+        .unwrap_or_else(|| "system".to_string());
     json!({
         "version": state.version,
         "paused": state.paused.load(Ordering::Relaxed),
+        "theme": theme,
         "title_capture": state.title_capture.load(Ordering::Relaxed),
         "notif_paused": state.notif_paused.load(Ordering::Relaxed),
         "retention_days": retention,
@@ -212,6 +218,28 @@ pub fn set_autostart(state: State<'_, Arc<Shared>>, enabled: bool) -> Result<Val
         .writer
         .set_setting("autostart", if enabled { "1" } else { "0" });
     Ok(json!({ "autostart": enabled }))
+}
+
+#[tauri::command]
+pub fn set_theme(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Shared>>,
+    mode: String,
+) -> Result<Value, String> {
+    let mode = match mode.as_str() {
+        "light" | "dark" | "system" => mode,
+        _ => return Err("无效的主题模式".to_string()),
+    };
+    state.writer.set_setting("theme", &mode)?;
+    if let Some(w) = app.get_webview_window("main") {
+        let t = match mode.as_str() {
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            _ => None,
+        };
+        w.set_theme(t).map_err(|e| e.to_string())?;
+    }
+    Ok(json!({ "theme": mode }))
 }
 
 #[tauri::command]

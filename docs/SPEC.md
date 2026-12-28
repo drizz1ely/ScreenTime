@@ -1659,6 +1659,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
 
 | 命令 | 参数 | 返回 / 说明 |
 | --- | --- | --- |
+| `set_theme` | `mode: "system"\|"light"\|"dark"` | 写入 `settings.theme` 并同步原生标题栏主题；默认 system |
 | `set_title_capture` | `enabled: bool` | 立即生效并持久化；默认 false |
 | `set_notif_paused` | `paused: bool` | 暂停/恢复通知采集，不影响时长统计 |
 | `set_retention` | `days: i64` | 0 或 ≥30；立即清理并返回 `{retention_days, pruned:{usage,active,sessions,notifications}}` |
@@ -1672,7 +1673,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
 | `export_data` | — | 原生选目录后导出 `summary.csv` + `sessions.csv` + `export.json`（UTF-8 BOM、CSV 公式注入转义、通知不导出） |
 | `backup_data` | — | 原生保存对话框 + `VACUUM INTO` 一致性快照（.db） |
 | `restore_data` | — | 原生选文件 → 完整性/版本校验 → 原生确认 → 自动备份当前库 → 关闭 writer → 替换 db → 重启 |
-| `get_settings` | — | 新增字段 `title_capture`、`notif_paused`、`retention_days` |
+| `get_settings` | — | 新增字段 `theme`、`title_capture`、`notif_paused`、`retention_days` |
 | `dashboard` | 同 v1.0.0 | `apps[]` 新增 `color`（分类颜色）；字段口径不变 |
 
 - CLI：`ScreenTime.exe --export [输出目录]` 无头导出（默认 `文档\ScreenTime\导出-时间戳`）；单实例转发分支同样处理 `--export`。
@@ -1686,4 +1687,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
 - 事件驱动切换 <100ms 记录；休眠/锁屏不补记；时钟跳变日志有记录。
 - 规则：忽略隐藏、允许后台生效、合并统计与撤销、改名/改分类生效；规则/分类仅在设置视图管理。
 - 导出/备份/恢复往返一致；CSV 无公式注入；保留期清理正确；卸载前 NSIS 提示导出；`verify.ps1` 残留扫描目标全 0。
+- 主题：设置 → 通用下拉支持 跟随系统/浅色/深色，即时切换并持久化，原生标题栏同步；跟随系统实时响应 OS 主题变化，启动无闪烁。
 - 隐私：`Cargo.toml` 无 HTTP 客户端依赖；窗口标题默认不采集；无新增联网行为。

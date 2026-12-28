@@ -187,6 +187,7 @@ fn main() {
             api::system,
             api::icon,
             api::get_settings,
+            api::set_theme,
             api::set_paused,
             api::set_autostart,
             api::open_data_dir,
@@ -211,6 +212,18 @@ fn main() {
                 if let Some(w) = app.get_webview_window("main") {
                     let webview: &tauri::Webview = w.as_ref();
                     let _ = webview.hide();
+                }
+            }
+            if let Ok(conn) = db::open_readonly() {
+                if let Some(mode) = db::get_setting(&conn, "theme") {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let t = match mode.as_str() {
+                            "light" => Some(tauri::Theme::Light),
+                            "dark" => Some(tauri::Theme::Dark),
+                            _ => None,
+                        };
+                        let _ = w.set_theme(t);
+                    }
                 }
             }
             init_tray(app)?;

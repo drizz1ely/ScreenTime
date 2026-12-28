@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>屏幕使用时间</title>
+<script src="theme-init.js"></script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -142,6 +143,14 @@
 
         <div class="settings-section" data-section="general">
           <div class="group-card">
+            <div class="setting-row">
+              <div class="setting-label"><b>主题</b><span>选择界面配色模式，默认跟随系统。</span></div>
+              <select id="themeSelect" class="input theme-select" aria-label="主题">
+                <option value="system">跟随系统</option>
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+              </select>
+            </div>
             <div class="setting-row">
               <div class="setting-label">
                 <b>采集状态</b>
