@@ -2,7 +2,7 @@ use crate::paths;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -172,17 +172,17 @@ fn spawn_finalizer() {
     }
 }
 
-pub fn uninstall_cli() -> bool {
-    remove_shortcuts();
-    remove_autostart_values();
-    let mut clean = true;
-    if std::fs::remove_dir_all(paths::data_dir()).is_err() && paths::data_dir().exists() {
-        clean = false;
+fn remove_dir_if_exists(dir: &Path) -> bool {
+    !dir.exists() || std::fs::remove_dir_all(dir).is_ok()
+}
+
+fn purge_data_if_requested(keep_data: bool, data_dir: &Path, app_dirs: &[PathBuf]) -> bool {
+    if keep_data {
+        return true;
     }
-    for dir in app_data_dirs() {
-        if std::fs::remove_dir_all(&dir).is_err() && dir.exists() {
-            clean = false;
-        }
+    let mut clean = remove_dir_if_exists(data_dir);
+    for dir in app_dirs {
+        clean &= remove_dir_if_exists(dir);
     }
     if !clean {
         spawn_finalizer();
@@ -190,10 +190,58 @@ pub fn uninstall_cli() -> bool {
     clean
 }
 
-pub fn uninstall_running(app: &AppHandle) {
+pub fn uninstall_cli(keep_data: bool) -> bool {
+    remove_shortcuts();
+    remove_autostart_values();
+    purge_data_if_requested(keep_data, &paths::data_dir(), &app_data_dirs())
+}
+
+pub fn uninstall_running(app: &AppHandle, keep_data: bool) {
     paths::log("uninstall requested by installer");
     remove_shortcuts();
     remove_autostart_values();
-    spawn_finalizer();
+    if !keep_data {
+        spawn_finalizer();
+    }
     let _ = app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn setup_dirs(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!(
+            "screentime_cleanup_{}_{}",
+            name,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let data = base.join("ScreenTimeData");
+        let cache = base.join("com.liyi.screentime");
+        fs::create_dir_all(data.join("backups")).unwrap();
+        fs::write(data.join("screentime.db"), b"db").unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("cache.bin"), b"cache").unwrap();
+        (base, data, cache)
+    }
+
+    #[test]
+    fn keep_data_preserves_history_and_cache_dirs() {
+        let (base, data, cache) = setup_dirs("keep");
+        assert!(purge_data_if_requested(true, &data, &[cache.clone()]));
+        assert!(data.join("screentime.db").exists());
+        assert!(cache.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn delete_data_removes_history_and_cache_dirs() {
+        let (base, data, cache) = setup_dirs("delete");
+        assert!(purge_data_if_requested(false, &data, &[cache.clone()]));
+        assert!(!data.exists());
+        assert!(!cache.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
 }

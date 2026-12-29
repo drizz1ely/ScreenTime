@@ -1,11 +1,11 @@
 # ScreenTime 完整设计方案
 
-> 版本：1.1.0  
+> 版本：1.1.1  
 > 更新日期：2026-12-29  
-> 状态：v1.1.0 开发实现（在 v1.0.2 基础上新增日历范围、历史页翻页、固定 Y 轴水杯时间轴与 96px 应用详情图）  
-> 代码基线：GitHub 仓库中的 `ScreenTime` 源码（分支 `feat/v1.1.0`）  
+> 状态：v1.1.1 修复发布（在 v1.1.0 基础上修复安装/卸载数据保护、快捷方式与升级路径，功能口径不变）  
+> 代码基线：GitHub 仓库中的 `ScreenTime` 源码（分支 `main`）  
 > 目的：把当前实现描述到可以交给另一个工程 Agent，从空目录复刻出行为一致的 Windows 应用。  
-> 补充：v1.0.2 的 schema、线程模型、IPC 与验收增补见文末第 20 节；v1.1.0 的日历范围/翻页与 UI 增补见第 21 节；UI 视觉与交互基线见仓库根目录 `DESIGN.md`。
+> 补充：v1.0.2 的 schema、线程模型、IPC 与验收增补见文末第 20 节；v1.1.0 的日历范围/翻页与 UI 增补见第 21 节；v1.1.1 的安装/卸载修复见第 22 节；UI 视觉与交互基线见仓库根目录 `DESIGN.md`。
 
 ---
 
@@ -119,17 +119,17 @@
 - 再次启动：单实例转发，只唤起已有面板。
 - `--autostart`：静默启动，不显示面板。
 - `--install-shortcuts`：安装时创建桌面快捷方式后退出。
-- `--uninstall-cleanup`：卸载时清理快捷方式/自启/数据后退出。
+- `--uninstall-cleanup [--keep-data]`：卸载时清理快捷方式/自启；未带 `--keep-data` 时同时删除数据与缓存，带 `--keep-data` 时保留 `%LOCALAPPDATA%\ScreenTimeData` 与 WebView2 缓存。
 - `--panel`：兼容参数；转发到已有实例时唤起面板。
 
 ### 2.4 安装与卸载
 
 - NSIS，currentUser，无需管理员。
 - 默认目录 `%LOCALAPPDATA%\ScreenTime`，安装向导允许改目录。
-- 桌面快捷方式名称固定为中文「屏幕使用时间.lnk」。
-- 安装器默认生成的英文 `ScreenTime.lnk` 必须删除。
-- 卸载顺序：停进程（含 WebView2 子进程）→ 清快捷方式/自启 → 删数据/缓存 → 删安装目录和卸载项。
-- 卸载后重装是全新数据；覆盖安装保留历史数据。
+- 桌面快捷方式名称固定为中文「屏幕使用时间.lnk」；安装完成页「创建桌面快捷方式」复选框未勾选时不得创建桌面快捷方式，勾选时只创建中文快捷方式，不得残留英文 `ScreenTime.lnk`。
+- 静默/被动安装（无完成页）默认创建中文桌面快捷方式，传 `/NS` 时不创建快捷方式；`/UPDATE` 保留已有快捷方式。
+- 卸载顺序：停进程（含 WebView2 子进程）→ 清快捷方式/自启 → 勾选「删除应用程序数据」时删数据/缓存 → 删安装目录（含 `LICENSE`）和卸载项；未勾选时保留 `%LOCALAPPDATA%\ScreenTimeData` 与 WebView2 缓存。
+- 卸载后重装是全新数据；覆盖安装保留历史数据。从含旧卸载器的版本升级时，安装向导默认选择「请勿卸载」，避免旧卸载器误删历史数据。
 
 ---
 
@@ -360,7 +360,7 @@ WebView2 数据目录（由 Tauri/WebView2 管理）：
 %LOCALAPPDATA%\ScreenTime\
 ```
 
-安装目录和数据目录分离；卸载时都删除。
+安装目录和数据目录分离；卸载时始终删除安装目录，数据目录仅在勾选「删除应用程序数据」时删除。
 
 ### 5.2 SQLite 初始化
 
@@ -1186,12 +1186,12 @@ const state = {
 
 - `tauri-plugin-single-instance` 保证只运行一个实例。
 - 第二次启动：
-  - 带 `--uninstall-cleanup` → 执行卸载清理并退出。
+  - 带 `--uninstall-cleanup` → 执行卸载清理并退出（带 `--keep-data` 时保留数据）。
   - 带 `--autostart` → 忽略（避免开机时重复弹面板）。
   - 其他参数（包括 `--panel`）→ `show_panel()`。
 - CLI 分支在 Tauri 启动前：
   - `--install-shortcuts`：创建桌面快捷方式，退出。
-  - `--uninstall-cleanup`：清理快捷方式/自启/数据，退出。
+  - `--uninstall-cleanup [--keep-data]`：清理快捷方式/自启；后者额外删除数据与缓存，`--keep-data` 仅清理快捷方式/自启，退出。
 - `--autostart`：Tauri 正常启动，但 `show_requested=false`，保持隐藏。
 - `--panel`：无特殊分支，作为普通启动参数处理；如果已有实例则转发唤起。
 
@@ -1260,18 +1260,15 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Run
 - 安装包名：`ScreenTime_<version>_x64-setup.exe`
 - 「设置 → 应用」显示 `ScreenTime`
 - 开始菜单显示 `ScreenTime`
-- 桌面快捷方式中文「屏幕使用时间」
+- 桌面快捷方式中文「屏幕使用时间」；安装完成页可取消创建
 
 ### 13.2 快捷方式策略
 
-- Tauri NSIS 默认会创建 `$DESKTOP\ScreenTime.lnk`。
-- `NSIS_HOOK_POSTINSTALL` 执行：
-
-```nsh
-nsExec::ExecToLog '"$INSTDIR\ScreenTime.exe" --install-shortcuts'
-Delete "$DESKTOP\ScreenTime.lnk"
-```
-
+- Tauri 生成安装完成页的「创建桌面快捷方式」复选框，默认勾选；原回调 `CreateOrUpdateDesktopShortcut` 创建的是英文 `$DESKTOP\ScreenTime.lnk`，本项目通过 `NSIS_HOOK_PREFINISHPAGE` 重新定义 `MUI_FINISHPAGE_SHOWREADME_FUNCTION` 为 `ScreenTimeInstallDesktopShortcut`：
+  - 复选框未勾选：不执行回调，不创建桌面快捷方式；安装段会先清掉旧版本遗留的三个桌面快捷方式名，因此升级时取消勾选也不会残留旧快捷方式；
+  - 复选框勾选：执行 `ScreenTime.exe --install-shortcuts` 创建中文快捷方式，并删除英文 `ScreenTime.lnk`；
+  - 传 `/NS` 或 `/UPDATE` 时回调直接返回，不创建/覆盖快捷方式。
+- `NSIS_HOOK_POSTINSTALL` 不再无条件创建桌面快捷方式。交互式安装先清理旧快捷方式，留给完成页复选框决定是否创建。静默/被动安装跳过完成页，Tauri 会在安装段创建英文快捷方式；hook 仅在 `$PassiveMode = 1` 或 `${Silent}` 且非 `/NS`、非 `/UPDATE` 时调用 `--install-shortcuts` 替换为中文快捷方式，并再次删除英文名兜底。
 - `ScreenTime.exe --install-shortcuts` 内部：
   - 用 WScript.Shell 创建 `屏幕使用时间.lnk`；
   - 目标为当前 exe；
@@ -1284,53 +1281,117 @@ Delete "$DESKTOP\ScreenTime.lnk"
   - `ScreenTime.lnk`
   - `屏幕使用时间.lnk`
   - `屏幕使用时间面板.lnk`
+- 安装器/卸载器由 Tauri 以 UTF-8 输入编译，`installer.nsh` 可以直接包含中文路径与提示文案。
 
 ### 13.3 installer.nsh
 
 ```nsh
 !macro NSIS_HOOK_POSTINSTALL
-  nsExec::ExecToLog '"$INSTDIR\ScreenTime.exe" --install-shortcuts'
-  Delete "$DESKTOP\ScreenTime.lnk"
+  ; 交互式安装交给完成页复选框；静默/被动安装把 Tauri 的英文快捷方式替换为中文
+  ${If} $PassiveMode = 1
+  ${OrIf} ${Silent}
+    ${If} $NoShortcutMode <> 1
+    ${AndIf} $UpdateMode <> 1
+      nsExec::ExecToLog '"$INSTDIR\ScreenTime.exe" --install-shortcuts'
+      Delete "$DESKTOP\ScreenTime.lnk"
+    ${EndIf}
+  ${Else}
+    ; 交互式且非 /UPDATE：先清掉旧快捷方式，未勾选完成页就不创建
+    ${If} $UpdateMode <> 1
+      Delete "$DESKTOP\ScreenTime.lnk"
+      Delete "$DESKTOP\屏幕使用时间.lnk"
+      Delete "$DESKTOP\屏幕使用时间面板.lnk"
+    ${EndIf}
+  ${EndIf}
+  SetOutPath $INSTDIR
+  File /oname=LICENSE "${TAURIDIR}\..\LICENSE"
+!macroend
+
+!macro NSIS_HOOK_PREFINISHPAGE
+  !undef MUI_FINISHPAGE_SHOWREADME_FUNCTION
+  !define MUI_FINISHPAGE_SHOWREADME_FUNCTION ScreenTimeInstallDesktopShortcut
+
+  Function ScreenTimeInstallDesktopShortcut
+    ${If} $NoShortcutMode = 1
+    ${OrIf} $UpdateMode = 1
+      Return
+    ${EndIf}
+    nsExec::ExecToLog '"$INSTDIR\ScreenTime.exe" --install-shortcuts'
+    Delete "$DESKTOP\ScreenTime.lnk"
+  FunctionEnd
+
+  ; 有旧版本且版本号不同时，把重装页默认选项改为「请勿卸载」（第 2 项），
+  ; 避免执行 v1.0.2–v1.1.0 旧卸载器时误删历史数据
+  !define MUI_CUSTOMFUNCTION_GUIINIT ScreenTimeOnGuiInit
+  Function ScreenTimeOnGuiInit
+    ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
+    ReadRegStr $1 SHCTX "${UNINSTKEY}" "UninstallString"
+    ${If} $1 != ""
+    ${AndIf} $0 != "${VERSION}"
+      StrCpy $ReinstallPageCheck 2
+    ${EndIf}
+  FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  nsExec::ExecToLog 'taskkill /F /T /IM ScreenTime.exe'
-  Sleep 1200
-  nsExec::ExecToLog '"$INSTDIR\ScreenTime.exe" --uninstall-cleanup'
-  Sleep 800
-  nsExec::ExecToLog 'taskkill /F /T /IM ScreenTime.exe'
-  Sleep 400
-  Delete "$DESKTOP\ScreenTime.lnk"
-  RMDir /r "$LOCALAPPDATA\ScreenTimeData"
-  RMDir /r "$LOCALAPPDATA\com.liyi.screentime"
-  RMDir /r "$APPDATA\com.liyi.screentime"
+  ; /UPDATE 保留快捷方式/自启/数据，停进程交由 Tauri 的 Restart Manager
+  ${If} $UpdateMode <> 1
+    ; Tauri 卸载确认页的「删除应用程序数据」勾选框状态
+    ${If} $DeleteAppDataCheckboxState = 1
+      IfSilent +3
+      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "卸载将删除 ScreenTime 的全部历史数据，且不可恢复。..." IDOK +2
+      Abort
+    ${EndIf}
+    ; 只停止当前安装目录的可执行文件，不误杀便携版
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    ${If} $DeleteAppDataCheckboxState = 1
+      nsExec::ExecToLog '"$INSTDIR\ScreenTime.exe" --uninstall-cleanup'
+    ${Else}
+      nsExec::ExecToLog '"$INSTDIR\ScreenTime.exe" --uninstall-cleanup --keep-data'
+    ${EndIf}
+    ; 应用 exe 缺失或 PowerShell 清理失败时兜底
+    Delete "$DESKTOP\ScreenTime.lnk"
+    Delete "$DESKTOP\屏幕使用时间.lnk"
+    Delete "$DESKTOP\屏幕使用时间面板.lnk"
+    ${If} $DeleteAppDataCheckboxState = 1
+      RMDir /r "$LOCALAPPDATA\ScreenTimeData"
+      RMDir /r "$LOCALAPPDATA\com.liyi.screentime"
+      RMDir /r "$APPDATA\com.liyi.screentime"
+    ${EndIf}
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; Tauri 不删除安装目录内的 LICENSE，这里删掉并再次尝试移除空目录
+  Delete "$INSTDIR\LICENSE"
+  RMDir "$INSTDIR"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 !macroend
 ```
 
+卸载确认页由 Tauri 生成，`pages/uninstall-confirm.nsh` 将「删除应用程序数据」勾选框状态写入 `$DeleteAppDataCheckboxState`。静默卸载未传 `/DELETEAPPDATA` 时该状态为空，默认保留数据；传入 `/DELETEAPPDATA` 才删除。
+
 顺序原因：
 
-1. 先杀进程和 WebView2 子进程，释放文件句柄。
-2. `--uninstall-cleanup` 清快捷方式、自启、数据目录、WebView2 缓存。
-3. 再杀一次，处理清理期间可能重启的进程。
-4. NSIS 兜底删除数据/缓存目录。
-5. 最后 NSIS 删除安装目录和卸载项；POSTUNINSTALL 刷新图标缓存。
+1. 仅在勾选「删除应用程序数据」时显示删除警告；取消则 `Abort` 中止卸载。
+2. 通过 Tauri 的 `CheckIfAppIsRunning` + Restart Manager 只停止 `$INSTDIR\ScreenTime.exe` 及其 WebView2 子进程，释放文件句柄，不按进程名误杀便携版。
+3. 勾选时 `--uninstall-cleanup` 清快捷方式、自启、数据目录、WebView2 缓存；未勾选时 `--uninstall-cleanup --keep-data` 只清快捷方式与自启，保留 `%LOCALAPPDATA%\ScreenTimeData` 和 WebView2 缓存。
+4. NSIS 再兜底删除桌面三个快捷方式；仅勾选时由 NSIS 兜底删除数据/缓存目录。
+5. NSIS 删除安装目录和卸载项；`NSIS_HOOK_POSTUNINSTALL` 删除 `$INSTDIR\LICENSE`、再次 `RMDir "$INSTDIR"` 并刷新图标缓存。
+6. `/UPDATE` 模式跳过上述清理，沿用 Tauri 的更新语义（保留快捷方式、自启和数据）。
 
 ### 13.4 运行中清理
 
 `--uninstall-cleanup` 在应用运行中触发时：
 
-- 调用 `cleanup::uninstall_running(app)`；
+- 调用 `cleanup::uninstall_running(app, keep_data)`；
 - 清快捷方式/自启；
-- 启动延迟清理脚本；
+- 仅非 `--keep-data` 模式启动延迟清理脚本；
 - `app.exit(0)`。
 
 ### 13.5 延迟清理脚本
 
-如果数据/缓存目录因文件锁无法立即删除：
+如果数据/缓存目录因文件锁无法立即删除（仅勾选删除数据时）：
 
 - 在 `%TEMP%` 生成 `screentime_uninstall_<pid>.cmd`；
 - 该脚本：
@@ -1342,7 +1403,7 @@ Delete "$DESKTOP\ScreenTime.lnk"
 
 ### 13.6 卸载残留检查
 
-`tools/verify.ps1` 检查：
+`tools/verify.ps1` 检查（勾选「删除应用程序数据」或传 `/DELETEAPPDATA` 的完整卸载后所有项应为 0；未勾选时数据目录保留属预期）：
 
 1. 进程：`ScreenTime.exe`、WebView2 子进程、Marvis 不受影响
 2. 监听端口（含 9222）
@@ -1352,14 +1413,14 @@ Delete "$DESKTOP\ScreenTime.lnk"
 6. 数据目录和 WebView2 缓存
 7. 临时清理脚本
 8. 卸载项
-9. 安装目录（含默认 C 盘、`D:\Program Files\ScreenTime`、`D:\Apps\ScreenTime`）
+9. 安装目录（含目录内 `LICENSE`、默认 C 盘、`D:\Program Files\ScreenTime`、`D:\Apps\ScreenTime`）
 
 验收目标：所有项为 0。
 
 ### 13.7 便携版
 
 - 由 `tools/package-portable.ps1 -Version <ver>` 生成 `dist/ScreenTime_<ver>_x64-portable.zip`。
-- zip 内仅包含 `ScreenTime/ScreenTime.exe`；不含安装器、卸载器、快捷方式、文档或源码。
+- zip 内仅包含 `ScreenTime/ScreenTime.exe` 与 `ScreenTime/LICENSE`；不含安装器、卸载器、快捷方式、README 或源码。
 - 运行数据仍写入 `%LOCALAPPDATA%\ScreenTimeData`（与安装版共用）；删除便携目录不会删除数据。
 - 与安装版共用单实例锁和同一份数据目录；同一时间只运行一个实例，建议二选一使用。
 - 保留开机自启开关（写入当前 exe 路径到 HKCU Run）；移动文件夹后需重新开启。
@@ -1394,7 +1455,7 @@ Delete "$DESKTOP\ScreenTime.lnk"
 - 不需要管理员权限。
 - 不注入 DLL、不挂钩其他进程、不修改系统文件。
 - 安装包未签名；Windows SmartScreen 可能提示。
-- 卸载会删除全部历史数据，这是设计选择，不是 bug。
+- 安装版卸载默认保留 `%LOCALAPPDATA%\ScreenTimeData`；仅在卸载确认页勾选「删除应用程序数据」后才会删除历史数据，且不可恢复。
 
 ---
 
@@ -1430,7 +1491,7 @@ npx tauri dev
 
 ```text
 src-tauri\target\release\ScreenTime.exe
-src-tauri\target\release\bundle\nsis\ScreenTime_1.1.0_x64-setup.exe
+src-tauri\target\release\bundle\nsis\ScreenTime_1.1.1_x64-setup.exe
 ```
 
 ### 16.4 可选网络镜像
@@ -1448,8 +1509,11 @@ $env:TAURI_BUNDLER_TOOLS_GITHUB_MIRROR = "https://gh-proxy.com/"
 - `cargo build` 无 warning
 - 二进制不含 `9222` / `remote-debugging`
 - 安装包名、默认目录、产品名正确
-- 桌面快捷方式只有中文
-- 卸载扫描全 0
+- 安装完成页取消「创建桌面快捷方式」后桌面没有快捷方式；勾选后只有中文快捷方式
+- 静默/被动安装默认创建中文快捷方式；`/NS` 不创建，`/UPDATE` 不改动已有快捷方式
+- 卸载确认页未勾选「删除应用程序数据」时保留历史与 WebView2 缓存；勾选时删除
+- 卸载后安装目录（含 `LICENSE`）、快捷方式、开始菜单、自启、数据/缓存、卸载项均无残留
+- 从 v1.0.2 / v1.1.0 升级时重装页默认选中「请勿卸载」，接受默认不会触发旧卸载器
 - 连续两轮安装/卸载
 - 不影响其他程序
 
@@ -1478,8 +1542,10 @@ $env:TAURI_BUNDLER_TOOLS_GITHUB_MIRROR = "https://gh-proxy.com/"
 | 14 | 自启 | 开启/关闭写入/删除 HKCU Run |
 | 15 | 二次启动 | 进程数保持 1，只唤起面板 |
 | 16 | 关闭窗口 | 隐藏，不退出，继续采集 |
-| 17 | 卸载 | 残留扫描全 0 |
-| 18 | 重装 | 覆盖安装保留数据；卸载重装为全新数据 |
+| 17 | 卸载 | 勾选/不勾选「删除应用程序数据」分别删除/保留历史；残留扫描全 0（安装目录含 `LICENSE` 已删除） |
+| 18 | 重装 | 覆盖安装保留数据；卸载重装为全新数据；旧版本升级默认「请勿卸载」不触发旧卸载器 |
+| 19 | 桌面快捷方式 | 完成页取消勾选不创建；勾选只创建中文 `屏幕使用时间.lnk`，无英文 `ScreenTime.lnk` |
+| 20 | 静默/被动/参数 | `/S`、`/P` 默认创建中文快捷方式；`/NS` 不创建快捷方式；`/UPDATE` 保留已有快捷方式 |
 
 ### 17.2 卸载验证
 
@@ -1563,7 +1629,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1
 11. **实现自启和清理**
     - HKCU Run + StartupApproved
     - `--install-shortcuts`
-    - `--uninstall-cleanup`
+    - `--uninstall-cleanup` / `--uninstall-cleanup --keep-data`
     - 延迟清理脚本
 
 12. **实现 NSIS**
@@ -1588,7 +1654,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1
 - UWP 通知只有 `UWP_FAMILY_TO_EXE` 中已核实的 family 才会计入应用列表；未映射的来源仍显示在「通知来源」。
 - 仅 Windows x64。
 - 安装包未签名，首次运行可能被 SmartScreen 拦截。
-- 卸载会删除历史数据。
+- 安装版卸载默认保留历史数据；仅勾选「删除应用程序数据」才会删除，且不可恢复。
 - 没有自动更新、崩溃上报、数据导出。
 - 建议规则是启发式，不是医学或生产力结论。
 - 当前不统计 GPU、磁盘、网络。
@@ -1647,7 +1713,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1
 WebView2 本地缓存   %LOCALAPPDATA%\com.liyi.screentime
 WebView2 漫游缓存   %APPDATA%\com.liyi.screentime
 自启注册表          HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ScreenTime
-安装包              src-tauri\target\release\bundle\nsis\ScreenTime_1.1.0_x64-setup.exe
+安装包              src-tauri\target\release\bundle\nsis\ScreenTime_1.1.1_x64-setup.exe
 ```
 
 ## 附录 C：命令速查
@@ -1660,7 +1726,7 @@ npx tauri dev
 npx tauri build
 
 # 静默安装到指定目录（/D 必须最后）
-& ".\ScreenTime_1.1.0_x64-setup.exe" /S /D=D:\Program Files\ScreenTime
+& ".\ScreenTime_1.1.1_x64-setup.exe" /S /D=D:\Program Files\ScreenTime
 
 # 卸载后残留扫描
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
@@ -1759,3 +1825,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
 - 根目录 `LICENSE` 为 GNU GPL v3.0 官方全文；`package.json` / `package-lock.json` / `src-tauri/Cargo.toml` 同步声明 `GPL-3.0-only`，`README.md` 与 `assets/readme/hero.svg` 同步标识。
 - 分发物合规：NSIS 安装包通过 `bundle.licenseFile` 在安装向导显示许可页，并在安装目录写入 `LICENSE`；便携 zip 包含 `ScreenTime/ScreenTime.exe` 与 `ScreenTime/LICENSE`。
 - 对应源码通过公开 GitHub 仓库及其版本 tag 提供。
+
+---
+
+## 22. v1.1.1 修复（安装 / 卸载 / 快捷方式）
+
+### 22.1 卸载数据保护
+- `NSIS_HOOK_PREUNINSTALL` 读取 Tauri 卸载确认页的 `$DeleteAppDataCheckboxState`，仅在勾选「删除应用程序数据」或传 `/DELETEAPPDATA` 时删除 `%LOCALAPPDATA%\ScreenTimeData` 与 WebView2 缓存。
+- 未勾选或静默/被动卸载默认使用 `--uninstall-cleanup --keep-data`，移除快捷方式与自启项但保留历史数据与缓存。
+- `/UPDATE` 模式跳过整个清理 hook，保留快捷方式、自启与数据。
+
+### 22.2 快捷方式与安装目录清理
+- 交互式安装不再在 `NSIS_HOOK_POSTINSTALL` 无条件创建快捷方式；完成页「创建桌面快捷方式」复选框未勾选时不创建，勾选后只创建中文 `屏幕使用时间.lnk`，不残留英文 `ScreenTime.lnk`。
+- 静默/被动安装替换 Tauri 英文快捷方式为中文快捷方式，并遵守 `/NS` 与 `/UPDATE`。
+- 卸载 hook 改用 `CheckIfAppIsRunning` + Restart Manager 只停止当前安装目录的 exe，不再按进程名误杀便携版。
+- `NSIS_HOOK_POSTUNINSTALL` 删除 `$INSTDIR\LICENSE` 并再次 `RMDir "$INSTDIR"`，确保安装目录无残留。
+
+### 22.3 旧版本升级保护
+- MUI 自定义 GUI init 回调检测到注册表存在旧版本且版本号与当前安装包不同时，将 `$ReinstallPageCheck` 设为 2（「请勿卸载」），避免 v1.0.2–v1.1.0 旧卸载器默认被执行并误删历史数据；同版本重装保持 Tauri 默认「添加/重新安装」。
+
+### 22.4 回归测试与验证（v1.1.1）
+- Rust 单测新增/保留：`cleanup::tests::keep_data_preserves_history_and_cache_dirs`、`cleanup::tests::delete_data_removes_history_and_cache_dirs`；总计 27 个。
+- `cargo test --manifest-path src-tauri/Cargo.toml` 全绿；`node --check ui/app.js`、`node --check ui/theme-init.js` 通过。
+- 发布前仍需人工覆盖：安装完成页取消/勾选快捷方式、卸载勾选/取消「删除应用程序数据」、`/NS` 与 `/UPDATE`、旧版本覆盖升级、`tools/verify.ps1` 残留扫描。

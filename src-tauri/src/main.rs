@@ -106,7 +106,8 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     if args.iter().any(|a| a == "--uninstall-cleanup") {
-        cleanup::uninstall_cli();
+        let keep_data = args.iter().any(|a| a == "--keep-data");
+        cleanup::uninstall_cli(keep_data);
         return;
     }
 
@@ -163,7 +164,8 @@ fn main() {
                 return;
             }
             if argv.iter().any(|a| a == "--uninstall-cleanup") {
-                cleanup::uninstall_running(app);
+                let keep_data = argv.iter().any(|a| a == "--keep-data");
+                cleanup::uninstall_running(app, keep_data);
                 return;
             }
             if argv.iter().any(|a| a == "--autostart") {

@@ -20,10 +20,10 @@
 ## 快速开始
 
 - 系统要求：Windows 10/11 x64；WebView2 Runtime（Windows 11 通常已内置）。
-- 从 [Releases](https://github.com/drizz1ely/ScreenTime/releases/latest) 下载：安装版 `ScreenTime_1.1.0_x64-setup.exe`，或免安装便携版 `ScreenTime_1.1.0_x64-portable.zip`（解压后运行 `ScreenTime/ScreenTime.exe`）。
+- 从 [Releases](https://github.com/drizz1ely/ScreenTime/releases/latest) 下载：安装版 `ScreenTime_1.1.1_x64-setup.exe`，或免安装便携版 `ScreenTime_1.1.1_x64-portable.zip`（解压后运行 `ScreenTime/ScreenTime.exe`）。
 - 安装版和便携版使用同一份本地数据目录，共用单实例锁，同一时间只能运行一个 ScreenTime，选一个使用即可。
 - 安装包未做代码签名，Windows 可能弹出 SmartScreen 提示；确认来源后选择「更多信息 → 仍要运行」。
-- 安装版卸载会删除数据目录、WebView2 缓存和自启项；卸载前请在「设置 → 数据」导出或备份历史记录。
+- 安装版卸载默认保留 `%LOCALAPPDATA%\ScreenTimeData` 与 WebView2 缓存；仅在卸载确认页勾选「删除应用程序数据」后才会删除，历史数据不可恢复，卸载前可在「设置 → 数据」导出或备份。
 
 ## 开发与构建
 
@@ -35,7 +35,7 @@ npx tauri build
 生成便携包：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\package-portable.ps1 -Version 1.1.0
+powershell -ExecutionPolicy Bypass -File tools\package-portable.ps1 -Version 1.1.1
 ```
 
 完整的架构、采集算法、数据库结构和 IPC 契约见 [docs/SPEC.md](docs/SPEC.md)；UI 设计系统见 [DESIGN.md](DESIGN.md)。
@@ -96,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File tools\package-portable.ps1 -Version 1.1
 - 仅支持 Windows 10/11 x64
 - 同一进程名的多个窗口 / 实例会合并统计；开启窗口标题采集后会话按标题变化切段（默认关闭）
 - 通知解析依赖 Windows 通知数据库结构，不同系统版本可能需要适配；未映射的 UWP 通知来源仍会显示在「通知来源」
-- 安装版卸载会删除历史数据；便携版删除程序目录不会删除 `%LOCALAPPDATA%\ScreenTimeData`
+- 安装版卸载默认保留 `%LOCALAPPDATA%\ScreenTimeData`；仅勾选「删除应用程序数据」后才会删除历史数据（不可恢复）；便携版删除程序目录不会删除 `%LOCALAPPDATA%\ScreenTimeData`
 - 目前没有自动更新、账号或跨设备同步
 - 建议引擎需要至少 3 天有效记录，数据不足时不会编造结论
 
@@ -108,4 +108,4 @@ v1.1.0 及之后版本以 GPL-3.0-only 发布；v1.0.2 及更早版本仍按 MIT
 
 ## 版本
 
-当前版本：`1.1.0` · 更新记录见 [Releases](https://github.com/drizz1ely/ScreenTime/releases)
+当前版本：`1.1.1` · 更新记录见 [Releases](https://github.com/drizz1ely/ScreenTime/releases)
