@@ -128,10 +128,11 @@ pub fn dashboard(
     state: State<'_, Arc<Shared>>,
     range: String,
     sel: Option<String>,
+    anchor: Option<String>,
     tz_offset: Option<i32>,
 ) -> Result<Value, String> {
     let conn = db::open_readonly().map_err(|e| format!("db busy: {e}"))?;
-    let mut value = dash::build(&conn, &range, sel.as_deref())?;
+    let mut value = dash::build(&conn, &range, sel.as_deref(), anchor.as_deref())?;
     let _ = tz_offset;
     if let Some(obj) = value.as_object_mut() {
         obj.insert(
@@ -298,9 +299,10 @@ pub fn app_detail(
     _state: State<'_, Arc<Shared>>,
     app: String,
     range: String,
+    anchor: Option<String>,
 ) -> Result<Value, String> {
     let conn = db::open_readonly().map_err(|e| format!("db busy: {e}"))?;
-    dash::app_detail(&conn, &app, &range)
+    dash::app_detail(&conn, &app, &range, anchor.as_deref())
 }
 
 #[tauri::command]

@@ -1,9 +1,9 @@
 [package]
 name = "screentime"
-version = "1.0.2"
+version = "1.1.0"
 description = "Screen time tracker for Windows"
 authors = ["drizz1ely"]
-license = "MIT"
+license = "GPL-3.0-only"
 repository = "https://github.com/drizz1ely/ScreenTime"
 edition = "2021"
 rust-version = "1.77"

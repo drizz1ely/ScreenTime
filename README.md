@@ -6,21 +6,21 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D4?logo=windows&logoColor=white&style=flat-square" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/Rust-2021-000000?logo=rust&logoColor=white&style=flat-square" alt="Rust 2021">
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white&style=flat-square" alt="Tauri 2">
-  <img src="https://img.shields.io/badge/License-MIT-34C759?style=flat-square" alt="MIT License">
+  <img src="https://img.shields.io/badge/License-GPLv3-34C759?style=flat-square" alt="GPL-3.0 License">
   <a href="https://github.com/drizz1ely/ScreenTime/releases/latest"><img src="https://img.shields.io/github/v/release/drizz1ely/ScreenTime?style=flat-square&color=5856D6" alt="最新版本"></a>
 </p>
 
 **屏幕使用时间（ScreenTime）** 是一个只在本机运行的 Windows 屏幕时间工具。它用事件驱动方式记录前台 / 后台使用、打开次数和系统通知，数据只写入本机 SQLite——不联网、不上传、不需要账号。
 
 <p align="center">
-  <img src="./assets/readme/panel.png" width="100%" alt="ScreenTime 主面板：今日使用时长、24 小时时间轴、应用列表、系统状态、通知来源与本地建议">
+  <img src="./assets/readme/panel.png" width="100%" alt="ScreenTime 主面板：使用时长、时间轴、应用列表、系统状态、通知来源与本地建议">
 </p>
 <p align="center"><sub>主面板 · 示例数据</sub></p>
 
 ## 快速开始
 
 - 系统要求：Windows 10/11 x64；WebView2 Runtime（Windows 11 通常已内置）。
-- 从 [Releases](https://github.com/drizz1ely/ScreenTime/releases/latest) 下载：安装版 `ScreenTime_1.0.2_x64-setup.exe`，或免安装便携版 `ScreenTime_1.0.2_x64-portable.zip`（解压后运行 `ScreenTime/ScreenTime.exe`）。
+- 从 [Releases](https://github.com/drizz1ely/ScreenTime/releases/latest) 下载：安装版 `ScreenTime_1.1.0_x64-setup.exe`，或免安装便携版 `ScreenTime_1.1.0_x64-portable.zip`（解压后运行 `ScreenTime/ScreenTime.exe`）。
 - 安装版和便携版使用同一份本地数据目录，共用单实例锁，同一时间只能运行一个 ScreenTime，选一个使用即可。
 - 安装包未做代码签名，Windows 可能弹出 SmartScreen 提示；确认来源后选择「更多信息 → 仍要运行」。
 - 安装版卸载会删除数据目录、WebView2 缓存和自启项；卸载前请在「设置 → 数据」导出或备份历史记录。
@@ -35,7 +35,7 @@ npx tauri build
 生成便携包：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\package-portable.ps1 -Version 1.0.2
+powershell -ExecutionPolicy Bypass -File tools\package-portable.ps1 -Version 1.1.0
 ```
 
 完整的架构、采集算法、数据库结构和 IPC 契约见 [docs/SPEC.md](docs/SPEC.md)；UI 设计系统见 [DESIGN.md](DESIGN.md)。
@@ -44,12 +44,13 @@ powershell -ExecutionPolicy Bypass -File tools\package-portable.ps1 -Version 1.0
 
 - **数据不离开本机**：没有账号、遥测和云同步，所有记录都在本地 SQLite，可随时导出、备份或按保留期清理。
 - **按事件采集，不靠高频轮询猜时长**：WinEvent 前台切换钩子 + WTS 会话/电源事件 + 1 秒 tick；空闲、锁屏、休眠时自动停表。
+- **按日历回看**：今天 / 本周（周一至周日）/ 本月（自然月）切换，整页可翻到历史周期；固定刻度时间轴方便比较同一时段，翻页或切回当前会清除选中。
 - **不打包浏览器内核**：Rust + Tauri 2 + 系统 WebView2，安装包约 2 MB；后台隐藏到托盘后停止前端轮询和图表重绘。
 - **结论克制，口径由你决定**：至少 3 天真实记录才给本地建议，不编造；应用规则可忽略、改名、合并或改分类，立即生效。
 
 ## 性能与常驻设计
 
-- **轻量体积**：不内置 Electron 或独立浏览器内核，复用系统 WebView2；安装包约 2 MB，便携版压缩包里只有一个可执行文件。
+- **轻量体积**：不内置 Electron 或独立浏览器内核，复用系统 WebView2；安装包约 2 MB，便携版压缩包只包含可执行文件与 `LICENSE`。
 - **低 CPU 采集**：WinEvent 前台切换钩子、WTS 会话/电源事件和 1 秒 tick 驱动采样；进程名缓存 15 秒，后台进程扫描只在活跃时每 3 秒进行一次。暂停采集、锁屏、休眠或键鼠空闲满 5 分钟时停止计时。
 - **低磁盘写入**：按分钟聚合使用数据，采集线程先累积，每 2 秒或未落库条目超过 200 条时交给独立 writer 线程批量写入 SQLite（WAL）；查询走只读连接，不阻塞写入。
 - **通知按变化读取**：每 3 秒只检查 Windows 通知数据库主库与 WAL 文件的大小和修改时间；只有变化时才复制并读取一次，读完立即删除临时副本，通知采集可单独暂停。
@@ -101,8 +102,10 @@ powershell -ExecutionPolicy Bypass -File tools\package-portable.ps1 -Version 1.0
 
 ## License
 
-[MIT](LICENSE) © 2026 drizz1ely
+[GPL-3.0-only](LICENSE) © 2026 drizz1ely
+
+v1.1.0 及之后版本以 GPL-3.0-only 发布；v1.0.2 及更早版本仍按 MIT 发布。对应源码见 [GitHub 仓库](https://github.com/drizz1ely/ScreenTime) 及对应版本 tag；安装包与便携版压缩包均随附 `LICENSE`。
 
 ## 版本
 
-当前版本：`1.0.2` · 更新记录见 [Releases](https://github.com/drizz1ely/ScreenTime/releases)
+当前版本：`1.1.0` · 更新记录见 [Releases](https://github.com/drizz1ely/ScreenTime/releases)

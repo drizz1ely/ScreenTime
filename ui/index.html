@@ -42,24 +42,34 @@
           <div class="hero-value"><span id="heroValue">0 分钟</span><small id="heroUnit"></small></div>
           <div class="hero-sub" id="heroSub">—</div>
         </div>
-        <div class="seg" id="rangeSeg">
-          <button data-range="today" class="active">24 小时</button>
-          <button data-range="week">7 天</button>
-          <button data-range="month">30 天</button>
+        <div class="seg" id="rangeSeg" role="tablist" aria-label="统计范围">
+          <button type="button" data-range="today" class="active" role="tab" aria-selected="true">今天</button>
+          <button type="button" data-range="week" role="tab" aria-selected="false">本周</button>
+          <button type="button" data-range="month" role="tab" aria-selected="false">本月</button>
         </div>
       </section>
 
-      <section class="card timeline">
-        <div class="card-head">
-          <h2>时间轴</h2>
-          <div class="muted" id="timelineHint">点击柱子查看该时段，再点一次取消</div>
+      <section class="card timeline" aria-labelledby="timelineTitle">
+        <div class="card-head timeline-head">
+          <div class="timeline-title">
+            <h2 id="timelineTitle">时间轴</h2>
+            <span class="period-caption" id="periodCaption"></span>
+          </div>
+          <div class="timeline-tools">
+            <button type="button" class="return-btn" id="returnBtn">回到今天</button>
+            <span class="muted" id="timelineHint">点击柱子筛选</span>
+          </div>
         </div>
-        <div class="bars" id="bars"></div>
-        <div class="legend">
-          <span><i style="background:var(--primary)"></i>前台</span>
-          <span><i style="background:var(--selection)"></i>已选中</span>
-          <span><i style="background:var(--surface-2)"></i>无使用</span>
-          <span><i style="background:var(--separator)"></i>尚未发生</span>
+        <div class="timeline-chart range-today" id="timelineChart">
+          <button type="button" class="nav-arrow prev" id="prevBtn" aria-label="上一页">
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="y-axis" id="yAxis" aria-hidden="true"></div>
+          <div class="bars" id="bars" role="group" aria-label="时间轴柱子"></div>
+          <div class="x-axis" id="xAxis" aria-hidden="true"></div>
+          <button type="button" class="nav-arrow next" id="nextBtn" aria-label="下一页">
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
         </div>
       </section>
 
@@ -279,6 +289,7 @@
     </div>
   </main>
 </div>
+<div class="bar-tooltip" id="barTooltip" role="tooltip" hidden></div>
 <div class="toast" id="toast" role="status"></div>
 <script src="app.js"></script>
 </body>

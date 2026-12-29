@@ -1,9 +1,144 @@
 use crate::rules::Rules;
 use crate::{advice, db};
-use chrono::{Duration, Local};
+use chrono::{Datelike, Duration, Local, NaiveDate};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+fn parse_day(s: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+}
+
+fn normalize_range(range: &str) -> &'static str {
+    match range {
+        "week" => "week",
+        "month" => "month",
+        _ => "today",
+    }
+}
+
+fn range_start(range: &str, day: NaiveDate) -> NaiveDate {
+    match range {
+        "week" => day - Duration::days(day.weekday().num_days_from_monday() as i64),
+        "month" => NaiveDate::from_ymd_opt(day.year(), day.month(), 1).unwrap_or(day),
+        _ => day,
+    }
+}
+
+fn range_end(range: &str, start: NaiveDate) -> NaiveDate {
+    match range {
+        "week" => start + Duration::days(6),
+        "month" => {
+            let (ny, nm) = if start.month() == 12 {
+                (start.year() + 1, 1)
+            } else {
+                (start.year(), start.month() + 1)
+            };
+            NaiveDate::from_ymd_opt(ny, nm, 1).unwrap_or(start + Duration::days(30)) - Duration::days(1)
+        }
+        _ => start,
+    }
+}
+
+fn min_record_date(conn: &Connection) -> Option<String> {
+    conn.query_row(
+        "SELECT MIN(d) FROM (
+            SELECT MIN(day) AS d FROM usage_minute
+            UNION ALL SELECT MIN(substr(ts,1,10)) AS d FROM active_minute
+            UNION ALL SELECT MIN(substr(ts,1,10)) AS d FROM notifications
+        ) WHERE d IS NOT NULL AND d <> ''",
+        [],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
+struct Page {
+    range: &'static str,
+    is_hour: bool,
+    start: NaiveDate,
+    end: NaiveDate,
+    is_current: bool,
+    can_prev: bool,
+    can_next: bool,
+    prev_anchor: Option<String>,
+    next_anchor: Option<String>,
+    min_date: Option<String>,
+}
+
+fn resolve_page(conn: &Connection, range: &str, anchor: Option<&str>, today: NaiveDate) -> Page {
+    let range = normalize_range(range);
+    let is_hour = range == "today";
+    let cur_start = range_start(range, today);
+    let min_date = min_record_date(conn);
+    let earliest_start = min_date
+        .as_deref()
+        .and_then(parse_day)
+        .map(|d| range_start(range, d))
+        .filter(|e| *e <= cur_start);
+
+    let mut start = anchor
+        .and_then(parse_day)
+        .map(|d| range_start(range, d))
+        .unwrap_or(cur_start);
+    if start > cur_start {
+        start = cur_start;
+    }
+    match earliest_start {
+        Some(e) if start < e => start = e,
+        None => start = cur_start,
+        _ => {}
+    }
+    let end = range_end(range, start);
+    let is_current = start == cur_start;
+    let can_prev = earliest_start.map(|e| start > e).unwrap_or(false);
+    let can_next = start < cur_start;
+    let prev_anchor = if can_prev {
+        Some((start - Duration::days(1)).format("%Y-%m-%d").to_string())
+    } else {
+        None
+    };
+    let next_anchor = if can_next {
+        let target = range_start(range, end + Duration::days(1));
+        if target >= cur_start {
+            None
+        } else {
+            Some(target.format("%Y-%m-%d").to_string())
+        }
+    } else {
+        None
+    };
+
+    Page {
+        range,
+        is_hour,
+        start,
+        end,
+        is_current,
+        can_prev,
+        can_next,
+        prev_anchor,
+        next_anchor,
+        min_date,
+    }
+}
+
+fn query_today_fg(conn: &Connection, rules: &Rules, today_s: &str) -> f64 {
+    let mut sum = 0.0;
+    if let Ok(mut stmt) = conn.prepare("SELECT app, fg FROM usage_minute WHERE day=?1") {
+        if let Ok(rows) = stmt.query_map(params![today_s], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+        }) {
+            for (app, fg) in rows.flatten() {
+                if rules.map_app(&app).is_some() {
+                    sum += fg;
+                }
+            }
+        }
+    }
+    sum
+}
 
 pub fn fmt_duration(secs: f64) -> String {
     let total = secs.round() as i64;
@@ -162,28 +297,36 @@ fn filter_notifs<'a>(
         .collect()
 }
 
-pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value, String> {
+pub fn build(
+    conn: &Connection,
+    range: &str,
+    sel: Option<&str>,
+    anchor: Option<&str>,
+) -> Result<Value, String> {
     let now = Local::now();
     let today = now.date_naive();
-    let is_hour = range == "today" || range == "day";
-    let (start, count) = match range {
-        "week" => (today - Duration::days(6), 7usize),
-        "month" => (today - Duration::days(29), 30usize),
-        _ => (today, 24usize),
-    };
+    let page = resolve_page(conn, range, anchor, today);
+    let is_hour = page.is_hour;
+    let start = page.start;
     let start_s = start.format("%Y-%m-%d").to_string();
+    let end_s = page.end.format("%Y-%m-%d").to_string();
     let today_s = today.format("%Y-%m-%d").to_string();
-    let effective_range = if is_hour { "today" } else { range };
+    let effective_range = page.range;
+    let count = if is_hour {
+        24usize
+    } else {
+        (page.end - page.start).num_days() as usize + 1
+    };
     let rules = Rules::load(conn);
 
-    // Mapped usage for the full bucket window.
+    // Mapped usage for the displayed page window.
     let mut hour_usage: HashMap<String, (f64, f64, i64)> = HashMap::new();
     let mut day_usage: HashMap<String, (f64, f64, i64)> = HashMap::new();
     if is_hour {
         if let Ok(mut stmt) = conn.prepare(
             "SELECT ts, app, fg, bg, opens FROM usage_minute WHERE day=?1",
         ) {
-            if let Ok(rows) = stmt.query_map(params![today_s], |r| {
+            if let Ok(rows) = stmt.query_map(params![start_s], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -193,12 +336,11 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
                 ))
             }) {
                 for (ts, app, fg, bg, opens) in rows.flatten() {
-                    let Some(mapped) = rules.map_app(&app) else {
+                    if rules.map_app(&app).is_none() {
                         continue;
-                    };
+                    }
                     let hour = ts.get(11..13).unwrap_or("").to_string();
                     let e = hour_usage.entry(hour).or_insert((0.0, 0.0, 0));
-                    let _ = mapped;
                     e.0 += fg;
                     e.1 += bg;
                     e.2 += opens;
@@ -208,7 +350,7 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
     } else if let Ok(mut stmt) = conn.prepare(
         "SELECT day, app, fg, bg, opens FROM usage_minute WHERE day>=?1 AND day<=?2",
     ) {
-        if let Ok(rows) = stmt.query_map(params![start_s, today_s], |r| {
+        if let Ok(rows) = stmt.query_map(params![start_s, end_s], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -229,14 +371,15 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
         }
     }
 
-    let notifs = load_notifications(conn, &rules, &start_s, &today_s);
+    let notifs = load_notifications(conn, &rules, &start_s, &end_s);
 
     let mut buckets: Vec<Bucket> = Vec::with_capacity(count);
     if is_hour {
+        let is_real_today = start == today;
         let cur_h = now.format("%H").to_string().parse::<usize>().unwrap_or(0);
         for h in 0..24usize {
             buckets.push(Bucket {
-                key: format!("{} {:02}:00", today_s, h),
+                key: format!("{} {:02}:00", start_s, h),
                 label: format!("{h:02}"),
                 total: 0.0,
                 fg: 0.0,
@@ -244,8 +387,8 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
                 opens: 0,
                 active: 0.0,
                 notif: 0,
-                future: h > cur_h,
-                current: h == cur_h,
+                future: is_real_today && h > cur_h,
+                current: is_real_today && h == cur_h,
             });
         }
         for (hour, (fg, bg, opens)) in &hour_usage {
@@ -262,7 +405,7 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
         if let Ok(mut stmt) = conn.prepare(
             "SELECT substr(ts,12,2), SUM(seconds) FROM active_minute WHERE substr(ts,1,10)=?1 GROUP BY 1",
         ) {
-            if let Ok(rows) = stmt.query_map(params![today_s], |r| {
+            if let Ok(rows) = stmt.query_map(params![start_s], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
             }) {
                 for (hour, secs) in rows.flatten() {
@@ -275,7 +418,7 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
             }
         }
         for n in &notifs {
-            if n.day == today_s {
+            if n.day == start_s {
                 if let Ok(h) = n.hour.parse::<usize>() {
                     if h < 24 {
                         buckets[h].notif += 1;
@@ -288,7 +431,7 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
         if let Ok(mut stmt) = conn.prepare(
             "SELECT substr(ts,1,10), SUM(seconds) FROM active_minute WHERE substr(ts,1,10)>=?1 AND substr(ts,1,10)<=?2 GROUP BY 1",
         ) {
-            if let Ok(rows) = stmt.query_map(params![start_s, today_s], |r| {
+            if let Ok(rows) = stmt.query_map(params![start_s, end_s], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
             }) {
                 for (day, secs) in rows.flatten() {
@@ -304,7 +447,6 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
             let d = start + Duration::days(i as i64);
             let key = d.format("%Y-%m-%d").to_string();
             let u = day_usage.get(&key).cloned().unwrap_or((0.0, 0.0, 0));
-            let is_today = key == today_s;
             buckets.push(Bucket {
                 label: d.format("%m/%d").to_string(),
                 total: u.0,
@@ -313,19 +455,15 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
                 opens: u.2,
                 active: day_active.get(&key).cloned().unwrap_or(0.0),
                 notif: day_notif.get(&key).cloned().unwrap_or(0),
-                future: false,
-                current: is_today,
+                future: key > today_s,
+                current: key == today_s,
                 key,
             });
         }
     }
 
     let today_bucket = buckets.iter().find(|b| b.current).cloned().map(|b| bucket_json(&b));
-    let today_fg = if is_hour {
-        hour_usage.values().map(|(fg, _, _)| *fg).sum()
-    } else {
-        day_usage.get(&today_s).map(|u| u.0).unwrap_or(0.0)
-    };
+    let today_fg = query_today_fg(conn, &rules, &today_s);
     let total: f64 = buckets.iter().map(|b| b.total).sum();
     let total_active: f64 = buckets.iter().map(|b| b.active).sum();
     let total_bg: f64 = buckets.iter().map(|b| b.bg).sum();
@@ -341,7 +479,7 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
             (day.clone(), day, Some(hour))
         }
         Some(k) => (k.clone(), k.clone(), None),
-        None => (start_s.clone(), today_s.clone(), None),
+        None => (start_s.clone(), end_s.clone(), None),
     };
 
     let apps_agg = usage_rows_window(conn, &rules, &day_from, &day_to, hour_filter.as_deref());
@@ -460,9 +598,18 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
         "range": effective_range,
         "is_hour": is_hour,
         "sel": sel_norm,
-        "start": start_s,
-        "today": today_s,
+        "start": &start_s,
+        "today": &today_s,
         "now": now.format("%H:%M").to_string(),
+        "anchor": &start_s,
+        "period_start": &start_s,
+        "period_end": &end_s,
+        "is_current": page.is_current,
+        "can_prev": page.can_prev,
+        "can_next": page.can_next,
+        "prev_anchor": page.prev_anchor,
+        "next_anchor": page.next_anchor,
+        "min_date": page.min_date,
         "total": total,
         "total_active": total_active,
         "total_bg": total_bg,
@@ -482,47 +629,23 @@ pub fn build(conn: &Connection, range: &str, sel: Option<&str>) -> Result<Value,
     }))
 }
 
-pub fn app_detail(conn: &Connection, app: &str, range: &str) -> Result<Value, String> {
+pub fn app_detail(
+    conn: &Connection,
+    app: &str,
+    range: &str,
+    anchor: Option<&str>,
+) -> Result<Value, String> {
     let rules = Rules::load(conn);
     let target = rules.map_app(app).unwrap_or_else(|| app.to_lowercase());
     let today = Local::now().date_naive();
-    if range == "week" || range == "month" {
-        let days = if range == "week" { 7 } else { 30 };
-        let start = (today - Duration::days(days - 1))
-            .format("%Y-%m-%d")
-            .to_string();
-        let mut stmt = conn
-            .prepare("SELECT day, app, fg FROM usage_minute WHERE day>=?1")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![start], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, f64>(2)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        let mut by_day: HashMap<String, f64> = HashMap::new();
-        for (d, a, fg) in rows.flatten() {
-            if rules.map_app(&a).as_deref() == Some(target.as_str()) {
-                *by_day.entry(d).or_insert(0.0) += fg;
-            }
-        }
-        let mut points: Vec<(String, f64)> = by_day.into_iter().collect();
-        points.sort_by(|a, b| a.0.cmp(&b.0));
-        let points: Vec<Value> = points
-            .into_iter()
-            .map(|(d, fg)| json!({"key": d, "label": d[5..].to_string(), "value": fg}))
-            .collect();
-        Ok(json!({"mode": "day", "points": points}))
-    } else {
-        let day = today.format("%Y-%m-%d").to_string();
+    let page = resolve_page(conn, range, anchor, today);
+    let start_s = page.start.format("%Y-%m-%d").to_string();
+    if page.is_hour {
         let mut stmt = conn
             .prepare("SELECT ts, app, fg FROM usage_minute WHERE day=?1")
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map(params![day], |r| {
+            .query_map(params![start_s], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -543,13 +666,56 @@ pub fn app_detail(conn: &Connection, app: &str, range: &str) -> Result<Value, St
         let points: Vec<Value> = (0..24)
             .map(|h| {
                 json!({
-                    "key": format!("{h:02}"),
-                    "label": format!("{h:02}"),
+                    "key": format!("{} {:02}:00", start_s, h),
+                    "label": if h % 3 == 0 { h.to_string() } else { String::new() },
                     "value": hours[h],
                 })
             })
             .collect();
         Ok(json!({"mode": "hour", "points": points}))
+    } else {
+        let end_s = page.end.format("%Y-%m-%d").to_string();
+        let mut stmt = conn
+            .prepare("SELECT day, app, fg FROM usage_minute WHERE day>=?1 AND day<=?2")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![start_s, end_s], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, f64>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut by_day: HashMap<String, f64> = HashMap::new();
+        for (d, a, fg) in rows.flatten() {
+            if rules.map_app(&a).as_deref() == Some(target.as_str()) {
+                *by_day.entry(d).or_insert(0.0) += fg;
+            }
+        }
+        let weekday_labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+        let mut points: Vec<Value> = Vec::new();
+        let mut d = page.start;
+        while d <= page.end {
+            let key = d.format("%Y-%m-%d").to_string();
+            let label = if page.range == "week" {
+                weekday_labels[d.weekday().num_days_from_monday() as usize].to_string()
+            } else {
+                let dom = d.day();
+                if dom == 1 || dom % 5 == 0 {
+                    dom.to_string()
+                } else {
+                    String::new()
+                }
+            };
+            points.push(json!({
+                "key": key,
+                "label": label,
+                "value": by_day.get(&key).cloned().unwrap_or(0.0),
+            }));
+            d += Duration::days(1);
+        }
+        Ok(json!({"mode": "day", "points": points}))
     }
 }
 
@@ -597,7 +763,7 @@ mod tests {
              INSERT INTO active_minute VALUES('2026-12-28 10:00', 120);",
         )
         .unwrap();
-        let v = build(&conn, "today", None).unwrap();
+        let v = build(&conn, "today", None, None).unwrap();
         let apps = v["apps"].as_array().unwrap();
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0]["app"], "b.exe");
@@ -614,7 +780,7 @@ mod tests {
             params![format!("{today} 10:00"), today, format!("{today} 11:00")],
         )
         .unwrap();
-        let v = build(&conn, "today", None).unwrap();
+        let v = build(&conn, "today", None, None).unwrap();
         assert_eq!(v["today_fg"], 90.0);
         assert_eq!(v["today_fg_text"], "1 分钟");
     }
@@ -629,8 +795,152 @@ mod tests {
         )
         .unwrap();
         let sel = format!("{today} 10:00");
-        let v = build(&conn, "today", Some(&sel)).unwrap();
+        let v = build(&conn, "today", Some(&sel), None).unwrap();
         assert_eq!(v["metrics"]["fg"], 30.0);
         assert_eq!(v["apps"][0]["fg"], 30.0);
+    }
+
+    #[test]
+    fn no_records_disables_both_arrows_and_ignores_anchor() {
+        let conn = memory_conn();
+        let today = Local::now().date_naive();
+        let past = (today - Duration::days(10)).format("%Y-%m-%d").to_string();
+        let v = build(&conn, "today", None, Some(&past)).unwrap();
+        assert_eq!(v["is_current"], true);
+        assert_eq!(v["can_prev"], false);
+        assert_eq!(v["can_next"], false);
+        assert_eq!(v["period_start"], today.format("%Y-%m-%d").to_string());
+    }
+
+    #[test]
+    fn calendar_week_and_month_pages() {
+        let conn = memory_conn();
+        let today = Local::now().date_naive();
+        let v = build(&conn, "week", None, None).unwrap();
+        assert_eq!(v["range"], "week");
+        assert_eq!(v["buckets"].as_array().unwrap().len(), 7);
+        let week_start = range_start("week", today);
+        let week_end = range_end("week", week_start);
+        assert_eq!(v["period_start"], week_start.format("%Y-%m-%d").to_string());
+        assert_eq!(v["period_end"], week_end.format("%Y-%m-%d").to_string());
+        assert_eq!(v["is_current"], true);
+        assert_eq!(v["can_next"], false);
+
+        let m = build(&conn, "month", None, None).unwrap();
+        let month_start = range_start("month", today);
+        let month_end = range_end("month", month_start);
+        let expected_days = (month_end - month_start).num_days() as usize + 1;
+        assert_eq!(m["buckets"].as_array().unwrap().len(), expected_days);
+        assert_eq!(m["period_start"], month_start.format("%Y-%m-%d").to_string());
+        assert_eq!(m["period_end"], month_end.format("%Y-%m-%d").to_string());
+        assert!((28..=31).contains(&expected_days));
+
+        // Future anchor is clamped back to the current period.
+        let future = (today + Duration::days(40)).format("%Y-%m-%d").to_string();
+        let clamped = build(&conn, "month", None, Some(&future)).unwrap();
+        assert_eq!(clamped["is_current"], true);
+        assert_eq!(clamped["period_start"], month_start.format("%Y-%m-%d").to_string());
+
+        // Oldest record defines the left boundary; earlier anchors clamp to it.
+        let oldest = today - Duration::days(45);
+        let oldest_s = oldest.format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO usage_minute VALUES(?1,?2,'a.exe',10,0,1)",
+            params![format!("{oldest_s} 09:00"), oldest_s],
+        )
+        .unwrap();
+        let old_anchor = (today - Duration::days(400)).format("%Y-%m-%d").to_string();
+        let earliest = build(&conn, "today", None, Some(&old_anchor)).unwrap();
+        assert_eq!(earliest["period_start"], oldest_s);
+        assert_eq!(earliest["is_current"], false);
+        assert_eq!(earliest["can_prev"], false);
+        assert_eq!(earliest["can_next"], true);
+    }
+
+    #[test]
+    fn today_fg_is_independent_of_page_and_sel() {
+        let conn = memory_conn();
+        let today = Local::now().date_naive();
+        let today_s = today.format("%Y-%m-%d").to_string();
+        let yesterday = today - Duration::days(1);
+        let y_s = yesterday.format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO usage_minute VALUES(?1,?2,'a.exe',90,0,1),(?3,?4,'a.exe',50,0,1)",
+            params![format!("{today_s} 10:00"), today_s, format!("{y_s} 10:00"), y_s],
+        )
+        .unwrap();
+        let v = build(&conn, "today", None, Some(&y_s)).unwrap();
+        assert_eq!(v["total"], 50.0);
+        assert_eq!(v["today_fg"], 90.0);
+        let sel = format!("{y_s} 10:00");
+        let v2 = build(&conn, "today", Some(&sel), Some(&y_s)).unwrap();
+        assert_eq!(v2["metrics"]["fg"], 50.0);
+        assert_eq!(v2["today_fg"], 90.0);
+    }
+
+    #[test]
+    fn week_prev_next_navigation_and_boundaries() {
+        let conn = memory_conn();
+        let today = Local::now().date_naive();
+        let cur_start = range_start("week", today);
+        let prev_day = cur_start - Duration::days(1);
+        let prev_s = prev_day.format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO usage_minute VALUES(?1,?2,'a.exe',120,0,2)",
+            params![format!("{prev_s} 08:00"), prev_s],
+        )
+        .unwrap();
+        let prev = build(&conn, "week", None, Some(&prev_s)).unwrap();
+        assert_eq!(prev["is_current"], false);
+        assert_eq!(prev["total"], 120.0);
+        assert_eq!(prev["can_prev"], false);
+        assert_eq!(prev["can_next"], true);
+        // Next from the previous week returns to current (null anchor).
+        assert!(prev["next_anchor"].is_null());
+        assert_eq!(prev["today_fg"], 0.0);
+    }
+
+    #[test]
+    fn app_detail_fills_zero_days_and_history_anchor() {
+        let conn = memory_conn();
+        let today = Local::now().date_naive();
+        let prev_week_anchor = range_start("week", today) - Duration::days(1);
+        let prev_week_start = range_start("week", prev_week_anchor);
+        let anchor_s = prev_week_anchor.format("%Y-%m-%d").to_string();
+        let day_s = prev_week_start.format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO usage_minute VALUES(?1,?2,'a.exe',75,0,1),(?1,?2,'b.exe',30,0,1)",
+            params![format!("{day_s} 09:00"), day_s],
+        )
+        .unwrap();
+        let v = app_detail(&conn, "a.exe", "week", Some(&anchor_s)).unwrap();
+        assert_eq!(v["mode"], "day");
+        let points = v["points"].as_array().unwrap();
+        assert_eq!(points.len(), 7);
+        assert_eq!(points[0]["key"], day_s);
+        assert_eq!(points[0]["value"], 75.0);
+        assert_eq!(points[0]["label"], "周一");
+        assert_eq!(points[1]["value"], 0.0);
+        assert_eq!(points[3]["label"], "周四");
+
+        let m = app_detail(&conn, "a.exe", "month", Some(&anchor_s)).unwrap();
+        let mp = m["points"].as_array().unwrap();
+        let mstart = range_start("month", prev_week_anchor);
+        let mend = range_end("month", mstart);
+        assert_eq!(mp.len(), (mend - mstart).num_days() as usize + 1);
+
+        let today_s = today.format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO usage_minute VALUES(?1,?2,'a.exe',25,0,1)",
+            params![format!("{today_s} 13:00"), today_s],
+        )
+        .unwrap();
+        let hour = app_detail(&conn, "a.exe", "today", None).unwrap();
+        assert_eq!(hour["mode"], "hour");
+        let hp = hour["points"].as_array().unwrap();
+        assert_eq!(hp.len(), 24);
+        assert_eq!(hp[13]["value"], 25.0);
+        assert_eq!(hp[13]["label"], "");
+        assert_eq!(hp[12]["label"], "12");
     }
 }

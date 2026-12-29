@@ -1,11 +1,11 @@
 # ScreenTime 完整设计方案
 
-> 版本：1.0.2  
-> 更新日期：2026-12-28  
-> 状态：v1.0.2 开发实现（事件采集 / 会话 / 读写分离 / 规则分类 / 数据管理 / 设置视图）  
-> 代码基线：GitHub 仓库中的 `ScreenTime` 源码（分支 `feat/v1.0.2`）  
+> 版本：1.1.0  
+> 更新日期：2026-12-29  
+> 状态：v1.1.0 开发实现（在 v1.0.2 基础上新增日历范围、历史页翻页、固定 Y 轴水杯时间轴与 96px 应用详情图）  
+> 代码基线：GitHub 仓库中的 `ScreenTime` 源码（分支 `feat/v1.1.0`）  
 > 目的：把当前实现描述到可以交给另一个工程 Agent，从空目录复刻出行为一致的 Windows 应用。  
-> 补充：v1.0.2 的 schema、线程模型、IPC 与验收增补见文末第 20 节；UI 视觉与交互基线见仓库根目录 `DESIGN.md`。
+> 补充：v1.0.2 的 schema、线程模型、IPC 与验收增补见文末第 20 节；v1.1.0 的日历范围/翻页与 UI 增补见第 21 节；UI 视觉与交互基线见仓库根目录 `DESIGN.md`。
 
 ---
 
@@ -78,7 +78,7 @@
 - 桌面只有中文「屏幕使用时间」快捷方式，没有重复英文快捷方式
 - 首次启动无长时间白屏，通常 1 秒内出现面板
 - 面板显示真实应用、真实时长、真实打开次数、真实通知数
-- 24h/7d/30d 切换和柱子过滤正确
+- 今天/本周/本月日历范围切换、历史页翻页和柱子过滤正确
 - 关闭窗口后托盘仍采集；托盘菜单可用
 - 开机自启能写入/删除 HKCU Run
 - 卸载后进程、端口、快捷方式、开始菜单、自启项、数据目录、WebView2 缓存、卸载项、安装目录全部为 0
@@ -102,10 +102,10 @@
 
 ### 2.2 面板
 
-- 范围：今日 / 本周 / 本月。
-- 时间轴：24 小时 / 7 天 / 30 天。
-- 点击时间轴过滤指标、应用和通知来源；再次点击取消。
-- 应用行可展开详情图。
+- 范围：今天 / 本周（周一至周日）/ 本月（自然月）。
+- 时间轴：24 小时 / 7 个日桶 / 28–31 个日桶；整页可翻到历史周期，非当前周期显示「回到今天/本周/本月」。
+- 点击时间轴过滤指标、应用和通知来源；再次点击取消；翻页、回到当前或切换范围时清除选中。
+- 应用行可展开详情图（周/月按每天补零）。
 - 面板可见时：主数据 5 秒刷新，系统状态 2 秒刷新，设置 30 秒刷新。
 - 面板隐藏到托盘时停止前端轮询；再次显示时立即刷新一次并恢复轮询。
 - 所有前端资源本地化，无 CDN、无外部字体。
@@ -730,22 +730,30 @@ C:\Program Files\...\msedge.exe
 
 | 前端 range | 含义 | 桶数 | 桶 key |
 | --- | --- | --- | --- |
-| `today` / `day` | 今日 | 24 | `YYYY-MM-DD HH:00` |
-| `week` | 近 7 天（含今天） | 7 | `YYYY-MM-DD` |
-| `month` | 近 30 天（含今天） | 30 | `YYYY-MM-DD` |
+| `today` / `day` | 自然日（当前或 `anchor` 所在日） | 24 | `YYYY-MM-DD HH:00` |
+| `week` | 自然周：周一至周日（`anchor` 所在周） | 7 | `YYYY-MM-DD` |
+| `month` | 自然月：1 日至月末（`anchor` 所在月） | 28–31 | `YYYY-MM-DD` |
+
+`anchor?: "YYYY-MM-DD"` 与翻页边界（`resolve_page`）：
+
+- `anchor` 缺省 / 非法 → 当前周期；`anchor` 解析为日期后按该范围对齐到周期起始日（`today` 当天、`week` 周一、`month` 1 日）。
+- 未来锚点钳制到当前周期；早于最早记录周期的锚点钳制到最早记录周期。
+- 最早记录日期 = `usage_minute` 的 `MIN(day)`、`active_minute` 的 `MIN(substr(ts,1,10))`、`notifications` 的 `MIN(substr(ts,1,10))` 三者的最早非空值；若该日期晚于今天或不存在记录（`min_date` 为空）则只允许当前周期。
+- 当前周期 `can_next=false`；到达最早记录周期 `can_prev=false`；无记录时左右箭头均禁用。
+- `prev_anchor` = 当前页周期起始日的前一天（如有 `can_prev`）；`next_anchor` = 下一页周期起始日（若下一页已是当前周期则 `null`）。
+- `is_current` 表示当前页对齐今天所在周期；`period_start` / `period_end` 为当前页首尾日期。
 
 小时桶：
 
-- 未来小时 `future=true`；
-- 当前小时 `current=true`；
+- 仅真实今天所在小时视图：未来小时 `future=true`，当前小时 `current=true`；历史日全部 `future=false`、`current=false`；
 - 标签 `00`…`23`；
 - 指标、打开次数、通知按小时聚合。
 
 日桶：
 
 - 标签 `MM/DD`；
-- 今天 `current=true`；
-- 未来日不存在。
+- 仅真实今天对应的桶 `current=true`；晚于今天的桶 `future=true`（当前周/月页内），历史页无未来桶；
+- 历史页与当前页一样按周期首尾逐日生成并补 0（月视图 28–31 个桶，不再固定 30 个滚动日）。
 
 ### 8.2 选中时段
 
@@ -762,19 +770,20 @@ C:\Program Files\...\msedge.exe
 
 重要语义：
 
-- 选中会过滤下方指标、应用列表、通知来源。
-- **不改变 Hero 的总时长**：Hero 始终是当前 range（今日/本周/本月）的总和。
-- Hero 副标题同样使用整段的 `active_text` 和 `total_bg_text`，不与选中时段的指标混用。
-- `today_bucket` 是当前时间桶（今日才存在）。
-- `today_fg` 是今天所有前台时长，不受选中影响。
+- 选中仅对当前显示页有效；前端翻页、回到当前、切换范围时清空 `sel`，后端若收到不属于当前页的 `sel` 则按原规则过滤（前端刷新时会检测 `sel` 不在当前页桶中并清除重取）。
+- 选中会过滤下方指标、应用列表、通知来源与建议窗口（建议传入 `day_from..day_to`）。
+- **不改变 Hero 的总时长**：Hero 始终是当前显示页（当前或历史周期）的总和。
+- Hero 副标题同样使用整页的 `active_text` 和 `total_bg_text`，不与选中时段的指标混用。
+- `today_bucket` 仅在当前显示页包含真实今天时存在对应的 `current=true` 桶；历史页为 `null`。
+- `today_fg` 是真实今天所有前台时长（经规则映射），独立查询，不受 `sel` 与当前页影响。
 
 ### 8.3 总量
 
-- `total` = 所有桶的 `total` 之和（小时/日桶的前台）。
-- `total_active` = 所有桶的 `active` 之和。
-- `total_bg` = 所有桶的 `bg` 之和，用于 Hero 副标题保持「整段未过滤」口径。
-- `total_notif` = 所有桶的通知数之和。
-- `today_fg` = `SELECT SUM(fg) FROM usage_minute WHERE day=today`。
+- `total` = 当前显示页所有桶的 `total` 之和（小时/日桶的前台）。
+- `total_active` = 当前显示页所有桶的 `active` 之和。
+- `total_bg` = 当前显示页所有桶的 `bg` 之和，用于 Hero 副标题保持「整页未过滤」口径。
+- `total_notif` = 当前显示页所有桶的通知数之和。
+- `today_fg` = 单独查询 `usage_minute WHERE day=今天`（按规则映射并过滤 ignore），不随页/`sel` 变化。
 
 ### 8.4 应用列表
 
@@ -832,17 +841,18 @@ AND substr(ts,12,2) = hour
 
 ### 8.7 应用详情
 
-`app_detail(app, range)`：
+`app_detail(app, range, anchor?)`（与 `dashboard` 共用 `resolve_page`，使用相同周期/边界/钳制）：
 
 - `week` / `month`：
-  - 近 7/30 天，按 `day` 分组；
-  - 返回 `mode="day"`，points 为 `{key, label: MM/DD, value: fg}`。
+  - 取该页自然周（周一至周日 7 天）或自然月（整月 28–31 天），按 `day` 分组；
+  - 返回 `mode="day"`，points 按页内每天补零，字段 `{key: YYYY-MM-DD, label, value: fg}`；
+  - `week` 的 `label` 为 `周一`…`周日`；`month` 仅在 1 日及 5 的倍数日给数字标签，其余为空字符串。
 - `today`：
-  - 今天 24 个小时，按小时分组；
-  - 返回 `mode="hour"`，points 为 `{key: HH, label: HH, value: fg}`；
+  - 该页对应自然日 24 个小时，按小时分组；
+  - 返回 `mode="hour"`，points 为 `{key: "YYYY-MM-DD HH:00", label, value: fg}`，仅 0/3/6/…/21 时给数字标签；
   - 没有数据的小时补 0。
 
-前端 Canvas 只画前台 `value`。
+前端 Canvas 只画前台 `value`，高度 96px（CSS 与绘制同步）。
 
 ---
 
@@ -928,7 +938,7 @@ AND substr(ts,12,2) = hour
 
 | command | 参数 | 返回/作用 |
 | --- | --- | --- |
-| `dashboard` | `range: String`, `sel?: String`, `tz_offset?: i32` | 仪表盘完整 JSON + `paused` + `today_secs`；`tz_offset` 当前忽略 |
+| `dashboard` | `range: String`, `sel?: String`, `anchor?: String`, `tz_offset?: i32` | 仪表盘完整 JSON + `paused` + `today_secs`；`anchor` 为 `YYYY-MM-DD`，`tz_offset` 当前忽略 |
 | `system` | 无 | CPU/内存快照 |
 | `icon` | `app: String` | data URL（`data:image/png;base64,...`）或空字符串；异步 command，图标提取在 `spawn_blocking` 中执行 |
 | `get_settings` | 无 | `version`, `paused`, `autostart`, `days`, `data_dir`, `started_at`, `collector_alive`（15 秒内有心跳） |
@@ -936,7 +946,7 @@ AND substr(ts,12,2) = hour
 | `set_autostart` | `enabled: bool` | 写/删 HKCU Run，返回 `{autostart}` |
 | `open_data_dir` | 无 | `explorer %LOCALAPPDATA%\ScreenTimeData` |
 | `quit_app` | 无 | `app.exit(0)` |
-| `app_detail` | `app: String`, `range: String` | 应用详情 points |
+| `app_detail` | `app: String`, `range: String`, `anchor?: String` | 应用详情 points（与 dashboard 同页窗口） |
 
 ### dashboard 返回字段
 
@@ -948,6 +958,15 @@ AND substr(ts,12,2) = hour
   "start": "2026-12-07",
   "today": "2026-12-07",
   "now": "23:45",
+  "anchor": "2026-12-07",
+  "period_start": "2026-12-07",
+  "period_end": "2026-12-07",
+  "is_current": true,
+  "can_prev": false,
+  "can_next": false,
+  "prev_anchor": null,
+  "next_anchor": null,
+  "min_date": null,
   "total": 0,
   "total_active": 0,
   "total_bg": 0,
@@ -1028,10 +1047,10 @@ AND substr(ts,12,2) = hour
     .top-actions（设置；退出仅保留在托盘菜单；暂停采集、开机自启、数据目录移入设置视图）
   section.hero
     .hero-main（rangeLabel / heroValue / heroSub）
-    .seg（24 小时 / 7 天 / 30 天）
+    .seg#rangeSeg（今天 / 本周 / 本月）
   section.card.timeline
-    .bars（柱子）
-    .legend
+    .timeline-head（#periodCaption / #returnBtn / #timelineHint）
+    .timeline-chart#timelineChart（#prevBtn / #bars / #yAxis / #xAxis / #nextBtn）
   section.metrics（4 个指标）
   .columns
     .col-main
@@ -1041,20 +1060,23 @@ AND substr(ts,12,2) = hour
       section.card（系统状态：双环 + spark canvas）
       section.card（通知来源）
       section.card（建议）
+  #barTooltip（时间轴悬停提示浮层，fixed 定位）
   .toast
 ```
 
 主要 DOM id：
 
-`statusLine`、`pauseBtn`、`autostartBtn`、`dataBtn`、`quitBtn`、`rangeSeg`、`heroValue`、`heroSub`、`bars`、`timelineHint`、`metrics`、`appsHint`、`appList`、`cpuArc`、`memArc`、`cpuNum`、`memNum`、`spark`、`notifSources`、`advice`、`toast`。
+`statusLine`、`settingsBtn`、`rangeSeg`、`rangeLabel`、`heroValue`、`heroSub`、`periodCaption`、`returnBtn`、`timelineHint`、`prevBtn`、`nextBtn`、`timelineChart`、`yAxis`、`xAxis`、`bars`、`barTooltip`、`metrics`、`appsHint`、`appList`、`cpuArc`、`memArc`、`cpuNum`、`memNum`、`spark`、`notifSources`、`advice`、`toast`（设置视图另有 `pauseSwitch`、`autostartSwitch`、`dataDirPath` 等）。
 
 ### 11.3 状态
 
 ```js
 const state = {
   range: "today",
+  anchor: null,      // null 表示当前周期；否则为 YYYY-MM-DD
   sel: null,
   data: null,
+  lastPageKey: null, // range|anchor|is_current 变化时清空 detail
   sys: null,
   expanded: null,
   detail: null,
@@ -1066,7 +1088,8 @@ const state = {
 
 ### 11.4 刷新
 
-- `refresh()`：`invoke("dashboard", { range, sel })` → 渲染主面板 → 按需加载图标 → 如果已展开应用则刷新详情。
+- `refresh()`：`invoke("dashboard", { range, sel, anchor })` → 渲染主面板 → 按需加载图标 → 如果已展开应用则刷新详情；若返回的 `sel` 不属于当前页非未来桶，则清空 `sel` 重新请求一次；`state.anchor` 对当前页归一为 `null`，非当前页取返回的 `anchor`。
+- 翻页（`prevBtn` / `nextBtn`）、`returnBtn`、切换范围（`setRange`）都会清空 `sel` 并隐藏 tooltip；切换范围同时回到该范围当前周期（`anchor=null`）。
 - `renderApps` 重建列表前后保存并恢复页面滚动位置（`window.scrollY` 和 `list.scrollTop`）。
 - 图标加载完成后只就地更新 `.app-ico` 单元格，不重新构建整个列表。
 - `refreshSystem()`：`invoke("system")` → 更新双环和 spark。
@@ -1087,17 +1110,16 @@ const state = {
 
 ### 11.5 时间轴
 
-- 柱高：`max(3, total / max * 100)%`。
-- 颜色/状态：
-  - 普通：靛蓝渐变
-  - 悬停：更亮
-  - 未来：浅灰
-  - 零：背景色
-  - 当前：绿色描边
-  - 选中：橙色渐变
-- 工具提示：时间、前台、后台、打开次数、通知数。
-- 点击：`state.sel = state.sel === b.key ? null : b.key`，然后 `refresh()`。
-- 小时视图标签只显示 0、3、6、9、12、15、18、21；日视图显示 `MM/DD`。
+- 布局：`.timeline-chart` 四列网格 `翻页条 | 柱区 | Y 轴 | 翻页条`（桌面 `22px minmax(0,1fr) 46px 22px`，窄屏 `20px minmax(0,1fr) 42px 20px`），柱区与箭头高 148px；Y 轴在柱区右侧，X 轴与柱区同列对齐；无图例。
+- 翻页箭头：垂直占满的窄条（非圆形），左右各向外移 10px；默认透明，悬停显示 `--surface-2` 直角底色；不可翻页时不显示底色、`cursor: default`。
+- 「回到今天/本周/本月」：非当前周期显示；当前周期用 `visibility: hidden` 占位避免高度跳动。
+- 固定 Y 轴：今天 `60 分钟 / 30 分钟 / 0`（上限 3600s）；本周/本月 `24 小时 / 16 小时 / 8 小时 / 0`（上限 86400s）。杯高水位 `min(1, total / max)`。
+- 水杯柱：每个柱子有空杯轨道（`--surface-2`）；有用量时绘制水面（靛蓝渐变）；悬停略亮；未来桶不绘制水面且不可点选；零桶仅空杯。
+- 当前桶（仅真实今天/当前小时）：无外框/阴影，只把杯底底色加深为 `color-mix(in srgb, var(--surface-2) 84%, var(--text-3))`。
+- 选中：水面切换为琥珀渐变；右上角提示仅显示「已选 …」（今天为 `HH:MM`，周/月为 `M月D日`），不再提示「再点取消」。
+- 工具提示：`.bar-tooltip` 固定定位浮层，显示完整日期、星期、时段（今天）、前台用量、打开次数、通知数；未来桶显示「尚未发生」；悬停/聚焦柱可触发。
+- 点击非未来柱：`state.sel = state.sel === b.key ? null : b.key`，然后 `refresh()`。
+- 悬停/选中键：小时视图 X 轴每 3 小时一段（0/3/…/21）；周视图显示「周一…周日」；月视图仅在 1 日和 5 的倍数日显示日号；空字符串占位保持列对齐。
 
 ### 11.6 应用列表和详情
 
@@ -1110,7 +1132,8 @@ const state = {
   - 相对进度条（前台最大值为基准）。
 - 点击行：
   - `expanded` 切换；
-  - 展开 `canvas`，调用 `app_detail`；
+  - 展开 `canvas`（96px 高），调用 `app_detail({ app, range, anchor })`；跨页/范围切换时 `detail` 清空重取，旧请求过期丢弃；
+  - 详情标题：今天「当日分时」、本周「当周每日」、本月「当月每日」；
   - 再点收起。
 - 图标异步加载，失败最多重试 4 次；后端图标缓存上限约 300。
 - 后端对「有 exe 路径但提取失败」做 30 秒负缓存，避免每次刷新重复 `PrivateExtractIconsW`。
@@ -1407,7 +1430,7 @@ npx tauri dev
 
 ```text
 src-tauri\target\release\ScreenTime.exe
-src-tauri\target\release\bundle\nsis\ScreenTime_1.0.0_x64-setup.exe
+src-tauri\target\release\bundle\nsis\ScreenTime_1.1.0_x64-setup.exe
 ```
 
 ### 16.4 可选网络镜像
@@ -1446,9 +1469,10 @@ $env:TAURI_BUNDLER_TOOLS_GITHUB_MIRROR = "https://gh-proxy.com/"
 | 6 | 空闲 | 5 分钟无输入后停止计时 |
 | 7 | 打开次数 | 切换应用计一次，持续前台不重复 |
 | 8 | 通知 | 今日通知条数与系统通知中心一致 |
-| 9 | 时间轴 | 24h/7d/30d 切换正确 |
-| 10 | 过滤 | 点击柱子过滤指标/应用/通知，再点取消 |
-| 11 | 详情 | 点击应用展开分时/分日图 |
+| 9 | 时间轴 | 今天/本周/本月切换正确（本周周一至周日、本月自然月 28–31 天） |
+| 10 | 过滤 | 点击柱子过滤指标/应用/通知，再点取消；翻页/切回当前/切换范围清除选中 |
+| 11 | 详情 | 点击应用展开 96px 分时/分日图；周/月按页内每天补零 |
+| 11b | 翻页 | 整页随翻页切换，最早记录与当前页禁用对应箭头；无记录左右均禁用；非当前页显示「回到今天/本周/本月」 |
 | 12 | 系统状态 | CPU/内存与任务管理器误差合理 |
 | 13 | 托盘 | 左键开面板，右键菜单全可用 |
 | 14 | 自启 | 开启/关闭写入/删除 HKCU Run |
@@ -1623,7 +1647,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.ps1
 WebView2 本地缓存   %LOCALAPPDATA%\com.liyi.screentime
 WebView2 漫游缓存   %APPDATA%\com.liyi.screentime
 自启注册表          HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ScreenTime
-安装包              src-tauri\target\release\bundle\nsis\ScreenTime_1.0.2_x64-setup.exe
+安装包              src-tauri\target\release\bundle\nsis\ScreenTime_1.1.0_x64-setup.exe
 ```
 
 ## 附录 C：命令速查
@@ -1636,7 +1660,7 @@ npx tauri dev
 npx tauri build
 
 # 静默安装到指定目录（/D 必须最后）
-& ".\ScreenTime_1.0.2_x64-setup.exe" /S /D=D:\Program Files\ScreenTime
+& ".\ScreenTime_1.1.0_x64-setup.exe" /S /D=D:\Program Files\ScreenTime
 
 # 卸载后残留扫描
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
@@ -1698,3 +1722,40 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
 - 导出/备份/恢复往返一致；CSV 无公式注入；保留期清理正确；卸载前 NSIS 提示导出；`verify.ps1` 残留扫描目标全 0。
 - 主题：设置 → 通用下拉支持 跟随系统/浅色/深色，即时切换并持久化，原生标题栏同步；跟随系统实时响应 OS 主题变化，启动无闪烁。
 - 隐私：`Cargo.toml` 无 HTTP 客户端依赖；窗口标题默认不采集；无新增联网行为。
+
+---
+
+## 21. v1.1.0 变更（日历范围 / 历史翻页 / 时间轴精修 / 96px 详情图）
+
+### 21.1 范围与历史页
+
+- 范围按钮改为「今天 / 本周 / 本月」：今天 = 自然日 24 个小时桶；本周 = 周一至周日 7 个日桶；本月 = 自然月 28–31 个日桶。
+- `dashboard` / `app_detail` 新增可选 `anchor?: "YYYY-MM-DD"`，服务端按周期起始日对齐；未来锚点钳制到当前周期；早于最早记录日期（`usage_minute` / `active_minute` / `notifications` 的最早日期）钳制到最早周期；无记录时只允许当前周期且左右箭头均禁用。
+- `dashboard` 新增返回字段：`anchor`、`period_start`、`period_end`、`is_current`、`can_prev`、`can_next`、`prev_anchor`、`next_anchor`、`min_date`（无记录为 `null`）。
+- 整页数据随页切换：Hero 总量、时间轴、指标、应用、通知来源、建议、应用详情都取当前页时间窗口；`statusLine` 的「今日 x」仍取 `today_fg`（真实今天，独立查询，不受页与 `sel` 影响）。
+- `today_bucket` / `current` 只在真实今天/当前小时出现；历史页全部桶 `future=false`、`current=false`。
+- 切换范围回到当前周期并清空 `sel`；翻页或「回到今天/本周/本月」也清空 `sel`；前端若收到不属于当前页的 `sel` 会自动清空重取。
+- `app_detail` 在周/月范围内按页内每天补零：周标签为周一…周日，月标签仅 1 日及 5 的倍数日显示数字；今日 24 小时标签仅 0/3/6/…/21 显示数字。
+
+### 21.2 UI 精修
+
+- 时间轴改为固定 Y 轴（位于柱区右侧）+ 水杯柱（始终显示空杯轨道）+ X 轴，移除图例；今天 Y 轴 `60/30/0 分钟`，周/月 `24/16/8/0 小时`，柱高按固定上限归一化。
+- 翻页箭头为与柱区同高（148px）的窄条（桌面 22px / 窄屏 20px），左右各向外移 10px；默认透明，悬停显示 `--surface-2` 直角底色，禁用时不显示底色且 `cursor: default`。
+- 选中提示仅显示「已选 …」（今天 `HH:MM`，周/月 `M月D日`）；当前杯无外框/阴影，仅加深杯底底色；「回到今天/本周/本月」用不可见占位避免高度跳动。
+- 时间轴悬停/聚焦显示 `.bar-tooltip` 浮层（完整日期、星期、时段、前台用量、打开次数、通知数、未来「尚未发生」）。
+- 应用行右侧内边距增加 5px（`9px 9px 9px 4px`）；应用详情图高度 96px（CSS 与 Canvas 绘制同步）。
+- 全局非交互文本默认箭头光标并 `user-select: none`；`input` / `textarea` / `[contenteditable="true"]` / `#dataDirPath` 保留文本光标与可选择性；可点击元素为 `pointer`，禁用按钮为 `not-allowed`（翻页箭头禁用例外，保持 `default`）。
+
+### 21.3 测试与验收（v1.1.0）
+
+- 新增/保留单测：`calendar_week_and_month_pages`、`no_records_disables_both_arrows_and_ignores_anchor`、`today_fg_is_independent_of_page_and_sel`、`week_prev_next_navigation_and_boundaries`、`app_detail_fills_zero_days_and_history_anchor`，并保留 `today_fg_sums_all_hours_of_today`、`sel_filter_limits_apps`、`rules_apply_to_apps_and_metrics`。
+- 前端语法检查：`node --check ui/app.js`、`node --check ui/theme-init.js`。
+- 发布前人工验收补充：跨年周显示两侧年份、最早记录页/当前页箭头禁用、无记录时双箭头禁用、历史页展开应用详情对齐该页窗口、96px 详情图与键盘焦点柱 tooltip。
+- `assets/readme/panel.png` 已更新为 v1.1.0 时间轴与界面（示例数据）。
+
+### 21.4 许可证变更（v1.1.0）
+
+- 自 v1.1.0 起，项目许可证由 MIT 改为 GPL-3.0-only（SPDX：`GPL-3.0-only`）；v1.0.2 及更早版本仍按 MIT 授权。
+- 根目录 `LICENSE` 为 GNU GPL v3.0 官方全文；`package.json` / `package-lock.json` / `src-tauri/Cargo.toml` 同步声明 `GPL-3.0-only`，`README.md` 与 `assets/readme/hero.svg` 同步标识。
+- 分发物合规：NSIS 安装包通过 `bundle.licenseFile` 在安装向导显示许可页，并在安装目录写入 `LICENSE`；便携 zip 包含 `ScreenTime/ScreenTime.exe` 与 `ScreenTime/LICENSE`。
+- 对应源码通过公开 GitHub 仓库及其版本 tag 提供。

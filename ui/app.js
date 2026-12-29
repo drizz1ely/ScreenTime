@@ -2,8 +2,10 @@ const invoke = window.__TAURI__ && window.__TAURI__.core ? window.__TAURI__.core
 
 const state = {
   range: "today",
+  anchor: null,
   sel: null,
   data: null,
+  lastPageKey: null,
   sys: null,
   expanded: null,
   detail: null,
@@ -19,6 +21,18 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+const pad = (n) => String(n).padStart(2, "0");
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+function parseDay(key) {
+  const parts = String(key || "").split("-").map(Number);
+  return new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+}
+
+function fullDateLabel(dayKey) {
+  const d = parseDay(dayKey);
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${WEEKDAYS[d.getDay()]}`;
+}
 
 const KIND_LABEL = {
   ignore: "忽略应用",
@@ -87,6 +101,23 @@ function safeColor(c) {
   return /^#[0-9a-fA-F]{6}$/.test(String(c || "")) ? c : "#9A9AA0";
 }
 
+function hexToRgba(color, alpha) {
+  const s = String(color || "").trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) {
+    const r = parseInt(s.slice(1, 3), 16);
+    const g = parseInt(s.slice(3, 5), 16);
+    const b = parseInt(s.slice(5, 7), 16);
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+    const r = parseInt(s[1] + s[1], 16);
+    const g = parseInt(s[2] + s[2], 16);
+    const b = parseInt(s[3] + s[3], 16);
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+  return s;
+}
+
 function renderNotice() {
   const bar = $("noticeBar");
   if (!bar) return;
@@ -133,10 +164,28 @@ async function refresh() {
     return;
   }
   try {
-    const data = await invoke("dashboard", {
+    let data = await invoke("dashboard", {
       range: state.range,
       sel: state.sel || null,
+      anchor: state.anchor || null,
     });
+    if (
+      data.sel &&
+      !(data.buckets || []).some((b) => b.key === data.sel && !b.future)
+    ) {
+      state.sel = null;
+      data = await invoke("dashboard", {
+        range: state.range,
+        sel: null,
+        anchor: state.anchor || null,
+      });
+    }
+    state.anchor = data.is_current ? null : data.anchor;
+    const pageKey = `${data.range}|${data.anchor}|${data.is_current}`;
+    if (state.lastPageKey !== pageKey) {
+      state.lastPageKey = pageKey;
+      state.detail = null;
+    }
     state.data = data;
     state.loadedOnce = true;
     $("panelView").classList.remove("loading");
@@ -164,10 +213,101 @@ async function refreshSystem() {
   }
 }
 
+function pageTitle(d) {
+  if (d.is_current) {
+    return d.range === "week" ? "本周使用" : d.range === "month" ? "本月使用" : "今日使用";
+  }
+  const startKey = d.period_start || d.anchor;
+  const day = parseDay(startKey);
+  if (d.range === "today") return `${day.getMonth() + 1}月${day.getDate()}日使用`;
+  if (d.range === "week") return "当周使用";
+  return `${day.getFullYear()}年${day.getMonth() + 1}月使用`;
+}
+
+function pageCaption(d) {
+  const startKey = d.period_start || d.anchor;
+  const s = parseDay(startKey);
+  if (d.range === "today") {
+    return `${s.getMonth() + 1}月${s.getDate()}日 ${WEEKDAYS[s.getDay()]}`;
+  }
+  if (d.range === "week") {
+    const e = parseDay(d.period_end || startKey);
+    if (s.getFullYear() === e.getFullYear()) {
+      return `${s.getFullYear()}年${s.getMonth() + 1}月${s.getDate()}日 – ${e.getMonth() + 1}月${e.getDate()}日`;
+    }
+    return `${s.getFullYear()}年${s.getMonth() + 1}月${s.getDate()}日 – ${e.getFullYear()}年${e.getMonth() + 1}月${e.getDate()}日`;
+  }
+  return `${s.getFullYear()}年${s.getMonth() + 1}月`;
+}
+
+function selShortLabel(sel, range) {
+  if (range === "today") return sel.length >= 16 ? sel.slice(11, 16) : sel;
+  const d = parseDay(String(sel).slice(0, 10));
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function bucketDayKey(bucket) {
+  return String(bucket.key || "").slice(0, 10);
+}
+
+function bucketHour(bucket, range) {
+  return range === "today" ? Number(String(bucket.key || "").slice(11, 13)) : null;
+}
+
+function barTitle(bucket, d) {
+  const dayKey = bucketDayKey(bucket);
+  if (d.range === "today") {
+    const h = bucketHour(bucket, "today");
+    return `${fullDateLabel(dayKey)} ${pad(h)}:00–${pad(h + 1)}:00`;
+  }
+  return fullDateLabel(dayKey);
+}
+
+function barAria(bucket, d) {
+  const base = `${barTitle(bucket, d)}，前台 ${fmtDur(bucket.fg)}，打开 ${bucket.opens} 次，通知 ${bucket.notif} 条`;
+  return bucket.future ? `${base}，尚未发生` : base;
+}
+
+function tickLabel(bucket, d) {
+  if (d.range === "today") {
+    const h = bucketHour(bucket, "today");
+    return h % 3 === 0 ? String(h) : "";
+  }
+  const dayKey = bucketDayKey(bucket);
+  if (d.range === "week") return WEEKDAYS[parseDay(dayKey).getDay()];
+  const dom = parseDay(dayKey).getDate();
+  return dom === 1 || dom % 5 === 0 ? String(dom) : "";
+}
+
+function showTooltip(index, el) {
+  const d = state.data;
+  const bucket = d && d.buckets && d.buckets[index];
+  if (!bucket) return;
+  const tip = $("barTooltip");
+  if (!tip) return;
+  const rows = `
+      <div class="tip-row"><span>前台用量</span><b>${escapeHtml(fmtDur(bucket.fg))}</b></div>
+      <div class="tip-row"><span>打开次数</span><b>${bucket.opens} 次</b></div>
+      <div class="tip-row"><span>通知</span><b>${bucket.notif} 条</b></div>`;
+  tip.innerHTML = `<div class="tip-head">${escapeHtml(barTitle(bucket, d))}</div>${rows}${bucket.future ? '<div class="tip-note">尚未发生</div>' : ""}`;
+  tip.hidden = false;
+  const rect = el.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  let top = rect.top - tipRect.height - 8;
+  if (top < 8) top = rect.bottom + 8;
+  left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function hideTooltip() {
+  const tip = $("barTooltip");
+  if (tip) tip.hidden = true;
+}
+
 function renderDashboard(d) {
-  const sel = d.sel;
-  const label = d.range === "week" ? "本周使用" : d.range === "month" ? "本月使用" : "今日使用";
-  $("rangeLabel").textContent = label;
+  $("rangeLabel").textContent = pageTitle(d);
   $("heroValue").textContent = fmtHero(d.total);
   $("heroUnit").textContent = "";
   $("heroSub").textContent =
@@ -177,75 +317,89 @@ function renderDashboard(d) {
   $("statusLine").textContent =
     `${d.paused ? "采集已暂停" : "正在采集"} · 今日 ${fmtDur(todayTotal)} · 有效记录 ${d.advice ? d.advice.days : 0} 天`;
 
-  renderBars(d);
+  document.querySelectorAll("#rangeSeg button").forEach((btn) => {
+    const active = btn.dataset.range === d.range;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+
+  renderTimeline(d);
   renderMetrics(d);
   renderApps(d);
   renderNotifSources(d);
   renderAdvice(d);
-
-  $("appsHint").textContent = sel
-    ? `仅显示 ${sel} 的数据 · 共 ${d.apps.length} 个`
-    : `${d.apps.length} 个应用 · 前台时长按比例显示`;
-
-  $("timelineHint").textContent = sel
-    ? `已选中 ${sel}，再次点击该柱子取消`
-    : "点击柱子查看该时段，再点一次取消";
 }
 
-function renderBars(d) {
-  const bars = $("bars");
-  const max = Math.max(1, ...d.buckets.map((b) => b.total));
-  bars.innerHTML = "";
-  d.buckets.forEach((b) => {
-    const btn = document.createElement("button");
-    btn.className = "bar";
-    if (b.future) btn.classList.add("future");
-    if (b.current) btn.classList.add("current");
-    if (b.total <= 0 && !b.future) btn.classList.add("zero");
-    if (d.sel === b.key) btn.classList.add("selected");
-    btn.title = `${b.key} · 前台 ${fmtDur(b.fg)} · 后台 ${fmtDur(b.bg)} · 打开 ${b.opens} 次 · 通知 ${b.notif} 条`;
-    const fill = document.createElement("div");
-    fill.className = "fill";
-    const h = b.total > 0 ? Math.max(3, Math.round((b.total / max) * 100)) : 3;
-    fill.style.height = h + "%";
-    const tick = document.createElement("span");
-    tick.className = "tick";
-    tick.textContent = d.range === "today" ? (Number(b.label) % 3 === 0 ? b.label : "") : b.label;
-    btn.appendChild(fill);
-    btn.appendChild(tick);
-    btn.addEventListener("click", () => {
-      state.sel = state.sel === b.key ? null : b.key;
-      refresh();
-    });
-    bars.appendChild(btn);
-  });
+function renderTimeline(d) {
+  const chart = $("timelineChart");
+  const buckets = d.buckets || [];
+  $("periodCaption").textContent = pageCaption(d);
+
+  const returnBtn = $("returnBtn");
+  returnBtn.textContent = d.range === "today" ? "回到今天" : d.range === "week" ? "回到本周" : "回到本月";
+  returnBtn.classList.toggle("is-hidden", !!d.is_current);
+
+  $("timelineHint").textContent = d.sel
+    ? `已选 ${selShortLabel(d.sel, d.range)}`
+    : "点击柱子筛选";
+
+  $("prevBtn").disabled = !d.can_prev;
+  $("nextBtn").disabled = !d.can_next;
+
+  chart.classList.remove("range-today", "range-week", "range-month");
+  chart.classList.add("range-" + d.range);
+  chart.style.setProperty("--n", String(buckets.length));
+
+  const yLabels = d.range === "today"
+    ? ["60 分钟", "30 分钟", "0"]
+    : ["24 小时", "16 小时", "8 小时", "0"];
+  $("yAxis").innerHTML = yLabels.map((label) => `<span>${escapeHtml(label)}</span>`).join("");
+
+  hideTooltip();
+  const maxSeconds = d.range === "today" ? 3600 : 86400;
+  $("bars").innerHTML = buckets.map((bucket, index) => {
+    const classes = ["bar"];
+    if (bucket.future) classes.push("future");
+    else if (bucket.total <= 0) classes.push("zero");
+    if (bucket.current) classes.push("current");
+    if (d.sel === bucket.key) classes.push("selected");
+    const level = Math.max(0, Math.min(1, bucket.total / maxSeconds));
+    const water = !bucket.future && bucket.total > 0
+      ? `<span class="water" style="--level:${level.toFixed(4)}"></span>`
+      : "";
+    const futureAttr = bucket.future ? ' aria-disabled="true"' : "";
+    return `<button type="button" class="${classes.join(" ")}" data-index="${index}" aria-label="${escapeHtml(barAria(bucket, d))}" aria-pressed="${d.sel === bucket.key ? "true" : "false"}"${futureAttr}><span class="cup">${water}</span></button>`;
+  }).join("");
+
+  $("xAxis").innerHTML = buckets
+    .map((bucket) => `<span>${escapeHtml(tickLabel(bucket, d))}</span>`)
+    .join("");
 }
 
 function renderMetrics(d) {
   const m = d.metrics || {};
-  const windowText = d.sel
-    ? "仅选中时段"
-    : d.range === "week"
-      ? "近 7 天"
-      : d.range === "month"
-        ? "近 30 天"
-        : "今日";
+  const periodWord = d.range === "today" ? "当日" : d.range === "week" ? "当周" : "当月";
+  const windowText = d.sel ? "仅选中时段" : periodWord;
   const notifText = d.sel
     ? `本时段通知 ${m.notif || 0} 条`
     : `${windowText}通知 ${m.notif || 0} 条`;
   const items = [
     { k: "在电脑前", v: fmtDur(m.active), s: "键鼠离开 5 分钟暂停计时" },
-    { k: "前台时长", v: m.fg_text || "0 秒", s: windowText },
-    { k: "后台时长", v: m.bg_text || "0 秒", s: "进程在跑但不在前台" },
+    { k: "前台时长", v: m.fg_text || "0 分钟", s: windowText },
+    { k: "后台时长", v: m.bg_text || "0 分钟", s: "进程在跑但不在前台" },
     { k: "打开次数", v: String(m.opens || 0), s: notifText },
   ];
   $("metrics").innerHTML = items
-    .map((i) => `<div class="metric"><div class="k">${i.k}</div><div class="v">${i.v}</div><div class="s">${i.s}</div></div>`)
+    .map((i) => `<div class="metric"><div class="k">${escapeHtml(i.k)}</div><div class="v">${escapeHtml(i.v)}</div><div class="s">${escapeHtml(i.s)}</div></div>`)
     .join("");
 }
 
 function renderApps(d) {
   const list = $("appList");
+  $("appsHint").textContent = d.sel
+    ? `仅显示 ${selShortLabel(d.sel, d.range)} 的数据 · 共 ${d.apps.length} 个`
+    : `${d.apps.length} 个应用 · 前台时长按比例显示`;
+
   if (!d.apps.length) {
     list.innerHTML = `<div class="empty">这个时段还没有记录到使用数据。</div>`;
     return;
@@ -253,6 +407,7 @@ function renderApps(d) {
   const scrollTop = list.scrollTop;
   const winScroll = window.scrollY;
   list.innerHTML = "";
+  const cap = d.range === "today" ? "当日分时" : d.range === "week" ? "当周每日" : "当月每日";
   d.apps.forEach((a) => {
     const row = document.createElement("button");
     row.className = "app-row";
@@ -269,7 +424,7 @@ function renderApps(d) {
       <div class="app-ico">${icon ? `<img src="${icon}" alt="">` : initials(a.name)}</div>
       <div class="app-mid">
         <div class="app-name">${escapeHtml(a.name)}<span class="cat"><i style="background:${color}"></i>${escapeHtml(a.category)}</span>${bgOnly ? '<span class="cat bg">后台</span>' : ""}</div>
-        <div class="app-bar"><i style="width:${Math.max(2, a.pct)}%"></i></div>
+        <div class="app-bar"><i style="width:${Math.max(2, Math.min(100, a.pct))}%"></i></div>
       </div>
       <div class="app-right">
         <div class="app-time">${mainTime}</div>
@@ -281,11 +436,12 @@ function renderApps(d) {
     if (state.expanded === a.app) {
       const det = document.createElement("div");
       det.className = "app-detail";
-      const cap =
-        state.range === "week" ? "近 7 天" : state.range === "month" ? "近 30 天" : "今日分时";
       det.innerHTML = `<div class="detail-cap">${cap}</div><canvas data-app="${escapeHtml(a.app)}"></canvas>`;
       list.appendChild(det);
-      requestAnimationFrame(() => drawDetail(det.querySelector("canvas")));
+      requestAnimationFrame(() => {
+        const canvas = det.querySelector("canvas");
+        if (canvas && state.detail) drawDetail(canvas);
+      });
     }
   });
   list.scrollTop = scrollTop;
@@ -341,9 +497,15 @@ function toggleApp(app) {
 }
 
 async function loadDetail(app) {
-  if (!invoke || !state.expanded) return;
+  if (!invoke || !state.expanded || state.expanded !== app) return;
+  const range = state.data ? state.data.range : state.range;
+  const anchor = state.anchor || null;
+  const reqKey = `${range}|${anchor || ""}`;
   try {
-    state.detail = await invoke("app_detail", { app, range: state.range });
+    const detail = await invoke("app_detail", { app, range, anchor });
+    const curKey = `${state.data ? state.data.range : state.range}|${state.anchor || ""}`;
+    if (state.expanded !== app || reqKey !== curKey) return;
+    state.detail = detail;
     const canvas = document.querySelector(`.app-detail canvas[data-app="${CSS.escape(app)}"]`);
     if (canvas) drawDetail(canvas);
   } catch (e) {
@@ -356,7 +518,7 @@ function drawDetail(canvas) {
   const points = state.detail.points || [];
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth || 400;
-  const h = 64;
+  const h = 96;
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);
   const ctx = canvas.getContext("2d");
@@ -374,28 +536,31 @@ function drawDetail(canvas) {
     ctx.fillStyle = ink;
     ctx.font = "11px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("该时段无记录", w / 2, h / 2);
+    ctx.textBaseline = "middle";
+    ctx.fillText("该时段无记录", w / 2, (h - 12) / 2);
     return;
   }
   const gap = points.length > 14 ? 2 : 4;
   const slot = (w - gap * (points.length - 1)) / points.length;
   const barW = Math.max(2, slot);
   points.forEach((p, i) => {
-    if (p.value <= 0) return;
-    const bh = Math.max(2, (p.value / max) * (baseY - 6));
     const x = i * (barW + gap);
-    const grad = ctx.createLinearGradient(0, baseY - bh, 0, baseY);
-    grad.addColorStop(0, primary);
-    grad.addColorStop(1, "rgba(88,86,214,0.35)");
-    ctx.fillStyle = grad;
-    const r = Math.min(3, barW / 2, bh);
-    ctx.beginPath();
-    ctx.roundRect(x, baseY - bh, barW, bh, [r, r, 0, 0]);
-    ctx.fill();
-    if (points.length <= 24) {
+    if (p.value > 0) {
+      const bh = Math.max(2, (p.value / max) * (baseY - 6));
+      const grad = ctx.createLinearGradient(0, baseY - bh, 0, baseY);
+      grad.addColorStop(0, primary);
+      grad.addColorStop(1, hexToRgba(primary, 0.35));
+      ctx.fillStyle = grad;
+      const r = Math.min(3, barW / 2, bh);
+      ctx.beginPath();
+      ctx.roundRect(x, baseY - bh, barW, bh, [r, r, 0, 0]);
+      ctx.fill();
+    }
+    if (p.label) {
       ctx.fillStyle = ink;
       ctx.font = "9px sans-serif";
       ctx.textAlign = "center";
+      ctx.textBaseline = "alphabetic";
       ctx.fillText(p.label, x + barW / 2, h - 1);
     }
   });
@@ -978,15 +1143,82 @@ function bindSettingsEvents() {
   });
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-  document.querySelectorAll("#rangeSeg button").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.range = btn.dataset.range;
-      state.sel = null;
-      document.querySelectorAll("#rangeSeg button").forEach((b) => b.classList.toggle("active", b === btn));
-      refresh();
-    });
+function setRange(range) {
+  if (!["today", "week", "month"].includes(range)) return;
+  state.range = range;
+  state.anchor = null;
+  state.sel = null;
+  state.detail = null;
+  document.querySelectorAll("#rangeSeg button").forEach((b) => {
+    const active = b.dataset.range === range;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
   });
+  hideTooltip();
+  refresh();
+}
+
+function goPage(delta) {
+  const d = state.data;
+  if (!d) return;
+  if (delta < 0) {
+    if (!d.can_prev || !d.prev_anchor) return;
+    state.anchor = d.prev_anchor;
+  } else {
+    if (!d.can_next) return;
+    state.anchor = d.next_anchor || null;
+  }
+  state.sel = null;
+  hideTooltip();
+  refresh();
+}
+
+function goCurrent() {
+  state.anchor = null;
+  state.sel = null;
+  hideTooltip();
+  refresh();
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  $("rangeSeg").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-range]");
+    if (!btn) return;
+    setRange(btn.dataset.range);
+  });
+  $("prevBtn").addEventListener("click", () => goPage(-1));
+  $("nextBtn").addEventListener("click", () => goPage(1));
+  $("returnBtn").addEventListener("click", goCurrent);
+
+  $("bars").addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".bar");
+    if (!btn) return;
+    const d = state.data;
+    const index = Number(btn.dataset.index);
+    const bucket = d && d.buckets && d.buckets[index];
+    if (!bucket || bucket.future) return;
+    hideTooltip();
+    state.sel = state.sel === bucket.key ? null : bucket.key;
+    refresh();
+  });
+  $("bars").addEventListener("mouseover", (ev) => {
+    const btn = ev.target.closest(".bar");
+    if (!btn) return;
+    if (ev.relatedTarget && btn.contains(ev.relatedTarget)) return;
+    showTooltip(Number(btn.dataset.index), btn);
+  });
+  $("bars").addEventListener("mouseout", (ev) => {
+    const btn = ev.target.closest(".bar");
+    if (!btn) return;
+    if (ev.relatedTarget && btn.contains(ev.relatedTarget)) return;
+    hideTooltip();
+  });
+  $("bars").addEventListener("focusin", (ev) => {
+    const btn = ev.target.closest(".bar");
+    if (btn) showTooltip(Number(btn.dataset.index), btn);
+  });
+  $("bars").addEventListener("focusout", hideTooltip);
+  window.addEventListener("scroll", hideTooltip, { passive: true });
 
   $("pauseSwitch").addEventListener("click", () => {
     if (!invoke) return;

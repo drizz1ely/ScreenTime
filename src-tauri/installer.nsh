@@ -6,6 +6,9 @@
   ; Create the Chinese desktop shortcut and remove the bundler's English one.
   nsExec::ExecToLog '"$INSTDIR\ScreenTime.exe" --install-shortcuts'
   Delete "$DESKTOP\ScreenTime.lnk"
+  ; Keep the GPL license text next to the installed executable.
+  SetOutPath $INSTDIR
+  File /oname=LICENSE "${TAURIDIR}\..\LICENSE"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
