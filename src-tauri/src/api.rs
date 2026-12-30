@@ -1,5 +1,5 @@
 use crate::rules::Rules;
-use crate::{dash, db, export, paths, Shared};
+use crate::{dash, db, export, limits, paths, update, Shared};
 use chrono::Local;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -123,7 +123,7 @@ fn reload_rules(shared: &Arc<Shared>) {
     }
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn dashboard(
     state: State<'_, Arc<Shared>>,
     range: String,
@@ -182,6 +182,17 @@ pub fn get_settings(state: State<'_, Arc<Shared>>) -> Value {
         .and_then(|c| db::get_setting(&c, "theme"))
         .filter(|v| matches!(v.as_str(), "system" | "light" | "dark"))
         .unwrap_or_else(|| "system".to_string());
+    let limits_enabled = db::open_readonly()
+        .ok()
+        .and_then(|c| db::get_setting(&c, "limits_enabled"))
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let update_enabled = state
+        .update
+        .lock()
+        .map(|u| u.enabled)
+        .unwrap_or(false);
+    let update_json = update::current_json(state.inner());
     json!({
         "version": state.version,
         "paused": state.paused.load(Ordering::Relaxed),
@@ -191,7 +202,13 @@ pub fn get_settings(state: State<'_, Arc<Shared>>) -> Value {
         "retention_days": retention,
         "autostart": autostart,
         "days": days,
+        "limits_enabled": limits_enabled,
+        "sedentary_enabled": state.sedentary_enabled.load(Ordering::Relaxed),
+        "sedentary_minutes": state.sedentary_minutes.load(Ordering::Relaxed),
+        "update_check": update_enabled,
+        "update": update_json,
         "data_dir": paths::data_dir().to_string_lossy().to_string(),
+        "data_dir_is_default": paths::is_default_data_dir(),
         "started_at": state.started_at,
         "collector_alive": Local::now().timestamp()
             - state.collector_beat.load(Ordering::Relaxed)
@@ -202,6 +219,9 @@ pub fn get_settings(state: State<'_, Arc<Shared>>) -> Value {
 #[tauri::command]
 pub fn set_paused(state: State<'_, Arc<Shared>>, paused: bool) -> Value {
     state.paused.store(paused, Ordering::Relaxed);
+    if paused {
+        state.sedentary_reset.store(true, Ordering::Relaxed);
+    }
     let _ = state
         .writer
         .set_setting("paused", if paused { "1" } else { "0" });
@@ -340,6 +360,7 @@ pub fn save_rule(
 ) -> Result<Value, String> {
     let rule = state.writer.save_rule(&kind, &pattern, value.as_deref())?;
     reload_rules(state.inner());
+    state.limits_dirty.store(true, Ordering::Relaxed);
     Ok(json!({
         "id": rule.id,
         "kind": rule.kind,
@@ -352,6 +373,7 @@ pub fn save_rule(
 pub fn delete_rule(state: State<'_, Arc<Shared>>, id: i64) -> Result<Value, String> {
     state.writer.delete_rule(id)?;
     reload_rules(state.inner());
+    state.limits_dirty.store(true, Ordering::Relaxed);
     Ok(json!({ "ok": true }))
 }
 
@@ -372,6 +394,227 @@ pub fn delete_category(state: State<'_, Arc<Shared>>, id: i64) -> Result<Value, 
     state.writer.delete_category(id)?;
     reload_rules(state.inner());
     Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub fn get_limits(state: State<'_, Arc<Shared>>) -> Result<Value, String> {
+    let conn = db::open_readonly().map_err(|e| format!("db busy: {e}"))?;
+    let rules = Rules::load(&conn);
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let totals = db::today_mapped_fg(&conn, &rules, &today);
+    let enabled = db::get_setting(&conn, "limits_enabled")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let limits: Vec<Value> = db::list_limits(&conn)
+        .into_iter()
+        .map(|(app, daily_minutes)| {
+            let today_seconds = totals.get(&app).copied().unwrap_or(0.0);
+            json!({
+                "app": app,
+                "name": rules.display_name(&app),
+                "daily_minutes": daily_minutes,
+                "today_fg_seconds": today_seconds,
+                "today_fg_text": dash::fmt_duration(today_seconds),
+            })
+        })
+        .collect();
+    let apps: Vec<Value> = db::list_known_apps(&conn)
+        .into_iter()
+        .map(|app| {
+            json!({
+                "app": app,
+                "name": rules.display_name(&app),
+            })
+        })
+        .collect();
+    let _ = state;
+    Ok(json!({ "enabled": enabled, "limits": limits, "apps": apps }))
+}
+
+#[tauri::command]
+pub fn set_limits_enabled(state: State<'_, Arc<Shared>>, enabled: bool) -> Result<Value, String> {
+    state
+        .writer
+        .set_setting("limits_enabled", if enabled { "1" } else { "0" })?;
+    state.limits_dirty.store(true, Ordering::Relaxed);
+    Ok(json!({ "limits_enabled": enabled }))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_app_limit(
+    state: State<'_, Arc<Shared>>,
+    app: String,
+    daily_minutes: i64,
+) -> Result<Value, String> {
+    let (app, daily_minutes) = state.writer.save_limit(&app, daily_minutes)?;
+    state.limits_dirty.store(true, Ordering::Relaxed);
+    Ok(json!({ "app": app, "daily_minutes": daily_minutes }))
+}
+
+#[tauri::command]
+pub fn delete_app_limit(state: State<'_, Arc<Shared>>, app: String) -> Result<Value, String> {
+    state.writer.delete_limit(&app)?;
+    state.limits_dirty.store(true, Ordering::Relaxed);
+    Ok(json!({ "app": app }))
+}
+
+#[tauri::command]
+pub fn set_sedentary(
+    state: State<'_, Arc<Shared>>,
+    enabled: bool,
+    minutes: i64,
+) -> Result<Value, String> {
+    let minutes = limits::validate_sedentary_minutes(minutes)?;
+    state
+        .writer
+        .set_setting("sedentary_enabled", if enabled { "1" } else { "0" })?;
+    state
+        .writer
+        .set_setting("sedentary_minutes", &minutes.to_string())?;
+    state.sedentary_enabled.store(enabled, Ordering::Relaxed);
+    state.sedentary_minutes.store(minutes, Ordering::Relaxed);
+    state.sedentary_reset.store(true, Ordering::Relaxed);
+    Ok(json!({ "sedentary_enabled": enabled, "sedentary_minutes": minutes }))
+}
+
+#[tauri::command]
+pub async fn choose_data_dir(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Shared>>,
+) -> Result<Value, String> {
+    let handle = app.clone();
+    let dir = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .dialog()
+            .file()
+            .set_title("选择新的数据目录")
+            .blocking_pick_folder()
+            .and_then(|p| p.into_path().ok())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(dir) = dir else {
+        return Ok(json!({ "canceled": true }));
+    };
+    let h2 = app.clone();
+    let target_display = dir.to_string_lossy().to_string();
+    let confirmed = tauri::async_runtime::spawn_blocking(move || {
+        h2.dialog()
+            .message(format!(
+                "确定将数据目录迁移到：\n{target_display}\n\n迁移期间将暂停写入，无需重启应用。是否继续？"
+            ))
+            .title("更改数据目录")
+            .kind(MessageDialogKind::Info)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "开始迁移".to_string(),
+                "取消".to_string(),
+            ))
+            .blocking_show()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if !confirmed {
+        return Ok(json!({ "canceled": true }));
+    }
+    let shared = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        shared.writer.migrate_data_dir(&dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match result {
+        Ok(new_root) => Ok(json!({
+            "ok": true,
+            "data_dir": new_root.to_string_lossy(),
+            "data_dir_is_default": paths::is_default_data_dir(),
+        })),
+        Err(e) => Ok(json!({
+            "ok": false,
+            "error": e,
+            "data_dir": paths::data_dir().to_string_lossy(),
+        })),
+    }
+}
+
+#[tauri::command]
+pub async fn restore_default_data_dir(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Shared>>,
+) -> Result<Value, String> {
+    let target = paths::default_data_dir();
+    let h2 = app.clone();
+    let target_display = target.to_string_lossy().to_string();
+    let confirmed = tauri::async_runtime::spawn_blocking(move || {
+        h2.dialog()
+            .message(format!(
+                "确定将数据目录恢复为默认目录：\n{target_display}\n\n迁移期间将暂停写入，无需重启应用。是否继续？"
+            ))
+            .title("恢复默认目录")
+            .kind(MessageDialogKind::Info)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "开始迁移".to_string(),
+                "取消".to_string(),
+            ))
+            .blocking_show()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if !confirmed {
+        return Ok(json!({ "canceled": true }));
+    }
+    let shared = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        shared.writer.migrate_data_dir(&target)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match result {
+        Ok(new_root) => Ok(json!({
+            "ok": true,
+            "data_dir": new_root.to_string_lossy(),
+            "data_dir_is_default": paths::is_default_data_dir(),
+        })),
+        Err(e) => Ok(json!({
+            "ok": false,
+            "error": e,
+            "data_dir": paths::data_dir().to_string_lossy(),
+        })),
+    }
+}
+
+#[tauri::command]
+pub fn set_update_check(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Shared>>,
+    enabled: bool,
+) -> Result<Value, String> {
+    update::set_enabled(state.inner(), &app, enabled)?;
+    Ok(json!({ "update_check": enabled }))
+}
+
+#[tauri::command]
+pub async fn check_update(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<Shared>>,
+) -> Result<Value, String> {
+    let shared = state.inner().clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        update::check_now(&shared, &app, true)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let update_json = serde_json::to_value(&out).unwrap_or(Value::Null);
+    if let Some(err) = &out.last_error {
+        Ok(json!({ "ok": false, "update": update_json, "error": err }))
+    } else {
+        Ok(json!({ "ok": true, "update": update_json }))
+    }
+}
+
+#[tauri::command]
+pub fn open_release_page(state: State<'_, Arc<Shared>>) -> Value {
+    update::open_release(state.inner(), None);
+    json!({ "ok": true })
 }
 
 #[tauri::command]

@@ -61,8 +61,24 @@ foreach ($k in $keys) {
 if ($hit) { $hit } else { Write-Host '自启项: 0' }
 
 Write-Host '=== 6. 数据目录 ==='
-$paths = @(
-    (Join-Path $env:LOCALAPPDATA 'ScreenTimeData'),
+$dataRoot = Join-Path $env:LOCALAPPDATA 'ScreenTimeData'
+$pointer = $null
+if (Test-Path 'HKCU:\Software\ScreenTime') {
+    $reg = Get-ItemProperty -Path 'HKCU:\Software\ScreenTime' -ErrorAction SilentlyContinue
+    if ($reg -and $reg.DataDir) {
+        $pointer = [string]$reg.DataDir
+        Write-Host "数据目录指针 DataDir: $pointer"
+    } else {
+        Write-Host '数据目录指针 DataDir: 不存在'
+    }
+    Write-Host '注册表键 HKCU:\Software\ScreenTime: 存在'
+} else {
+    Write-Host '数据目录指针 DataDir: 不存在'
+    Write-Host '注册表键 HKCU:\Software\ScreenTime: 不存在'
+}
+$paths = @($dataRoot)
+if ($pointer -and $pointer -notin $paths) { $paths = @($pointer) + $paths }
+$paths += @(
     (Join-Path $env:LOCALAPPDATA 'com.liyi.screentime'),
     (Join-Path $env:APPDATA 'com.liyi.screentime')
 )
@@ -104,9 +120,13 @@ foreach ($inst in $installDirs) {
     if (Test-Path $inst) { Write-Host "残留: $inst" } else { Write-Host "$inst : 不存在" }
 }
 
-Write-Host '=== 9. v2 schema / 备份目录 ==='
-$dbPath = Join-Path $env:LOCALAPPDATA 'ScreenTimeData\screentime.db'
+Write-Host '=== 9. schema / 备份目录 ==='
+$dbPath = Join-Path $dataRoot 'screentime.db'
+if (-not (Test-Path $dbPath) -and $pointer) {
+    $dbPath = Join-Path $pointer 'screentime.db'
+}
 if (Test-Path $dbPath) {
+    Write-Host "数据库: $dbPath"
     if (Get-Command python -ErrorAction SilentlyContinue) {
         python -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print("user_version:", c.execute("PRAGMA user_version").fetchone()[0]); print("tables:", ",".join(r[0] for r in c.execute("select name from sqlite_master where type=''table'' order by name")))' $dbPath
     } else {
@@ -115,9 +135,18 @@ if (Test-Path $dbPath) {
 } else {
     Write-Host 'screentime.db: 不存在'
 }
-$backupsDir = Join-Path $env:LOCALAPPDATA 'ScreenTimeData\backups'
+$backupsDir = Join-Path (Split-Path -Parent $dbPath) 'backups'
 if (Test-Path $backupsDir) {
     Get-ChildItem $backupsDir | Select-Object Name, Length | Format-Table -AutoSize
 } else {
     Write-Host 'backups: 不存在'
+}
+
+Write-Host '=== 10. 通知 AUMID ==='
+$aumidKey = 'HKCU:\Software\Classes\AppUserModelId\com.liyi.screentime'
+if (Test-Path $aumidKey) {
+    Write-Host "残留: $aumidKey"
+    Get-ItemProperty -Path $aumidKey | Format-List
+} else {
+    Write-Host "$aumidKey : 不存在"
 }

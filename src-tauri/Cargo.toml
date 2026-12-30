@@ -1,6 +1,6 @@
 [package]
 name = "screentime"
-version = "1.1.1"
+version = "1.2.0"
 description = "Screen time tracker for Windows"
 authors = ["drizz1ely"]
 license = "GPL-3.0-only"
@@ -19,6 +19,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -41,6 +42,7 @@ windows-sys = { version = "0.52", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_RemoteDesktop",
   "Win32_UI_Accessibility",
+  "Win32_Networking_WinHttp",
 ] }
 
 [profile.release]

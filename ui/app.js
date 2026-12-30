@@ -17,10 +17,20 @@ const state = {
   appsTab: "rules",
   manage: null,
   editingCatId: null,
+  limitsData: null,
+  editingLimitApp: null,
+  limitAppActive: -1,
+  limitAppShowAll: false,
+  limitAppIconAttempted: new Set(),
+  migrating: false,
+  updateDotCleared: false,
+  aboutDotCleared: false,
   loadedOnce: false,
 };
 
 const $ = (id) => document.getElementById(id);
+// Keep the app window feeling native: suppress the WebView browser context menu.
+document.addEventListener("contextmenu", (ev) => ev.preventDefault());
 const pad = (n) => String(n).padStart(2, "0");
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
@@ -45,9 +55,18 @@ const KIND_LABEL = {
 const SECTION_TITLE = {
   general: "通用",
   capture: "采集与通知",
+  limits: "提醒与限时",
   data: "数据",
   apps: "应用管理",
   about: "关于",
+};
+
+const APP_ICON_TONES = {
+  "wechat.exe": "#07c160",
+  "weixin.exe": "#07c160",
+  "steam.exe": "#1b2838",
+  "spotify.exe": "#1db954",
+  "qq.exe": "#12b7f5",
 };
 
 function fmtDur(secs) {
@@ -91,6 +110,13 @@ function errorText(e) {
 function initials(name) {
   const s = (name || "?").trim();
   return s ? s.slice(0, 1).toUpperCase() : "?";
+}
+
+function appIconHtml(app, name) {
+  const icon = state.icons.get(app);
+  if (icon) return `<div class="app-ico"><img src="${icon}" alt=""></div>`;
+  const tone = APP_ICON_TONES[app] || "#8e8e93";
+  return `<div class="app-ico mono" style="background:${tone}">${escapeHtml(initials(name))}</div>`;
 }
 
 function escapeHtml(s) {
@@ -678,6 +704,282 @@ function applyTheme(mode) {
   return m;
 }
 
+function renderUpdateStatus() {
+  const s = state.settings;
+  if (!s) return;
+  const u = s.update || {};
+  const el = $("updateStatus");
+  const link = $("releaseLink");
+  if (!el || !link) return;
+  el.className = "update-status";
+  link.classList.add("hidden");
+  const btn = $("checkUpdateBtn");
+  if (btn) {
+    btn.disabled = !!u.checking;
+    btn.textContent = u.checking ? "正在检查…" : "立即检查";
+  }
+  const checkedText = u.last_checked ? formatCheckedTime(u.last_checked) : "刚刚";
+  if (u.checking) {
+    el.innerHTML = `<i class="spinner"></i>正在检查更新…`;
+  } else if (u.last_error) {
+    el.classList.add("error");
+    el.textContent = `检查失败：${u.last_error}`;
+  } else if (u.has_update) {
+    el.classList.add("found");
+    el.textContent = `发现新版本 ${u.latest_version || ""}（${checkedText}）`;
+    link.classList.remove("hidden");
+  } else if (u.last_checked) {
+    el.textContent = `已是最新版本 v${s.version || u.current_version || ""}（${checkedText}）`;
+  } else if (!s.update_check) {
+    el.textContent = "自动检查已关闭";
+  } else {
+    el.textContent = "尚未检查";
+  }
+  updateSettingsDot();
+}
+
+function formatCheckedTime(ts) {
+  if (!ts) return "刚刚";
+  const d = new Date(Number(ts) * 1000);
+  if (Number.isNaN(d.getTime())) return "刚刚";
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function updateSettingsDot() {
+  const s = state.settings;
+  const u = (s && s.update) || {};
+  const found = !!(s && s.update_check && u.has_update);
+  const settingsDot = $("settingsDot");
+  if (settingsDot) settingsDot.classList.toggle("hidden", !(found && !state.updateDotCleared));
+  const aboutDot = $("aboutDot");
+  if (aboutDot) aboutDot.classList.toggle("hidden", !(found && !state.aboutDotCleared));
+}
+
+function renderLimits() {
+  const box = $("limitsList");
+  if (!box) return;
+  const enabled = !!(state.settings && state.settings.limits_enabled);
+  box.classList.toggle("disabled", !enabled);
+  const list = (state.limitsData && state.limitsData.limits) || [];
+  if (!list.length) {
+    box.innerHTML = `<div class="empty-row">暂未设置每日应用限额</div>`;
+    return;
+  }
+  box.innerHTML = list
+    .map((l) => {
+      const name = l.name || l.app.replace(/\.exe$/i, "");
+      const todaySecs = l.today_fg_seconds != null ? l.today_fg_seconds : (l.today_seconds || 0);
+      const todayText = l.today_fg_text || fmtDur(todaySecs);
+      const pct = Math.min(100, Math.round(((todaySecs || 0) / (l.daily_minutes * 60 || 1)) * 100));
+      return `<div class="manage-row limit-row">
+        <div class="limit-main">
+          ${appIconHtml(l.app, name)}
+          <div class="manage-main">
+            <div class="limit-title">${escapeHtml(name)}<span class="exe">${escapeHtml(l.app)}</span></div>
+            <div class="limit-meta">今日前台 ${escapeHtml(todayText)} / 限额 ${l.daily_minutes} 分钟</div>
+            <div class="limit-bar"><i style="width:${Math.max(2, pct)}%"></i></div>
+          </div>
+        </div>
+        <span class="inline-form">
+          <button class="btn small" data-limit-edit="${escapeHtml(l.app)}" ${enabled ? "" : "disabled"}>编辑</button>
+          <button class="btn small danger" data-limit-del="${escapeHtml(l.app)}" ${enabled ? "" : "disabled"}>删除</button>
+        </span>
+      </div>`;
+    })
+    .join("");
+}
+
+async function loadLimits() {
+  if (!invoke) return;
+  try {
+    const res = await invoke("get_limits");
+    state.limitsData = res || { limits: [], apps: [] };
+    const dl = $("knownApps");
+    if (dl && state.limitsData.apps && state.limitsData.apps.length) {
+      dl.innerHTML = state.limitsData.apps
+        .map((a) => `<option value="${escapeHtml(a.app)}">${escapeHtml(a.name)}</option>`)
+        .join("");
+    }
+    renderLimits();
+    loadLimitIcons();
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+async function loadLimitIcons() {
+  if (!invoke || !state.limitsData) return;
+  const list = state.limitsData.limits || [];
+  const missing = list
+    .map((l) => l.app)
+    .filter((app) => !state.icons.has(app) && (state.iconTries.get(app) || 0) < 4);
+  if (!missing.length) return;
+  await Promise.all(
+    missing.map(async (app) => {
+      try {
+        const data = await invoke("icon", { app });
+        if (data) state.icons.set(app, data);
+        else state.iconTries.set(app, (state.iconTries.get(app) || 0) + 1);
+      } catch (e) {
+        state.iconTries.set(app, (state.iconTries.get(app) || 0) + 1);
+      }
+    })
+  );
+  renderLimits();
+}
+
+function limitAppCandidates() {
+  const apps = ((state.limitsData && state.limitsData.apps) || []).map((a) => ({
+    app: a.app,
+    name: a.name || a.app,
+  }));
+  apps.sort((a, b) => {
+    const an = String(a.name || a.app).toLowerCase();
+    const bn = String(b.name || b.app).toLowerCase();
+    return an.localeCompare(bn, "zh-Hans-CN") || a.app.localeCompare(b.app);
+  });
+  return apps;
+}
+
+function filteredLimitApps() {
+  const apps = limitAppCandidates();
+  if (state.limitAppShowAll) return apps;
+  const q = String($("limitApp").value || "").trim().toLowerCase();
+  if (!q) return apps;
+  return apps.filter(
+    (a) => a.app.toLowerCase().includes(q) || String(a.name || "").toLowerCase().includes(q)
+  );
+}
+
+function positionLimitAppMenu() {
+  const menu = $("limitAppMenu");
+  const input = $("limitApp");
+  if (!menu || !input || menu.classList.contains("hidden")) return;
+  const r = input.getBoundingClientRect();
+  const width = Math.min(Math.max(r.width, 320), window.innerWidth - 24);
+  let left = r.left;
+  if (left + width > window.innerWidth - 12) left = Math.max(12, window.innerWidth - width - 12);
+  const spaceBelow = window.innerHeight - r.bottom - 12;
+  const spaceAbove = r.top - 12;
+  const openAbove = spaceBelow < 140 && spaceAbove > spaceBelow;
+  const maxHeight = Math.max(120, Math.min(290, openAbove ? spaceAbove : spaceBelow));
+  menu.style.maxHeight = `${Math.round(maxHeight)}px`;
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = "0px";
+  menu.style.width = `${Math.round(width)}px`;
+  const height = menu.offsetHeight || 0;
+  const top = openAbove
+    ? Math.max(8, r.top - height - 6)
+    : Math.min(r.bottom + 6, Math.max(8, window.innerHeight - height - 8));
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+async function ensureLimitAppIcons(apps) {
+  if (!invoke) return;
+  const missing = apps
+    .map((a) => a.app)
+    .filter((app) => !state.icons.has(app) && !state.limitAppIconAttempted.has(app));
+  if (!missing.length) return;
+  missing.forEach((app) => state.limitAppIconAttempted.add(app));
+  let loaded = 0;
+  await Promise.all(
+    missing.map(async (app) => {
+      try {
+        const data = await invoke("icon", { app });
+        if (data) {
+          state.icons.set(app, data);
+          loaded += 1;
+        }
+      } catch (e) {
+        /* leave monogram fallback */
+      }
+    })
+  );
+  if (loaded > 0) {
+    const menu = $("limitAppMenu");
+    if (menu && !menu.classList.contains("hidden")) {
+      renderLimitAppMenu();
+      positionLimitAppMenu();
+    }
+  }
+}
+
+function renderLimitAppMenu() {
+  const menu = $("limitAppMenu");
+  if (!menu || menu.classList.contains("hidden")) return;
+  const apps = filteredLimitApps();
+  if (!apps.length) {
+    menu.innerHTML = `<div class="combo-empty">没有匹配的应用，可直接输入 exe 名</div>`;
+    return;
+  }
+  menu.innerHTML = apps
+    .map((a, index) => {
+      const label = a.name || a.app;
+      const active = index === state.limitAppActive;
+      return `<button type="button" class="combo-option${active ? " active" : ""}" role="option" aria-selected="${active ? "true" : "false"}" data-app="${escapeHtml(a.app)}">${appIconHtml(a.app, label)}<span class="combo-option-text"><b>${escapeHtml(label)}</b><span>${escapeHtml(a.app)}</span></span></button>`;
+    })
+    .join("");
+  ensureLimitAppIcons(apps.slice(0, 60));
+}
+
+function openLimitAppMenu(showAll) {
+  const input = $("limitApp");
+  const menu = $("limitAppMenu");
+  if (!input || !menu) return;
+  state.limitAppShowAll = !!showAll;
+  state.limitAppActive = -1;
+  menu.classList.remove("hidden");
+  input.setAttribute("aria-expanded", "true");
+  renderLimitAppMenu();
+  positionLimitAppMenu();
+}
+
+function closeLimitAppMenu() {
+  const input = $("limitApp");
+  const menu = $("limitAppMenu");
+  if (!menu || menu.classList.contains("hidden")) return;
+  menu.classList.add("hidden");
+  state.limitAppActive = -1;
+  if (input) input.setAttribute("aria-expanded", "false");
+}
+
+function moveLimitAppActive(delta) {
+  const menu = $("limitAppMenu");
+  if (!menu) return;
+  if (menu.classList.contains("hidden")) openLimitAppMenu(false);
+  const apps = filteredLimitApps();
+  if (!apps.length) return;
+  const next = state.limitAppActive + delta;
+  state.limitAppActive = next < 0 ? apps.length - 1 : next >= apps.length ? 0 : next;
+  renderLimitAppMenu();
+  const active = menu.querySelector(".combo-option.active");
+  if (active) active.scrollIntoView({ block: "nearest" });
+}
+
+function selectLimitApp(app) {
+  const input = $("limitApp");
+  if (!input) return;
+  input.value = app;
+  showFormError("limitError", "");
+  closeLimitAppMenu();
+  $("limitMinutes").focus();
+}
+
+function renderDataDirState() {
+  const s = state.settings;
+  if (!s) return;
+  const pathEl = $("dataDirPath");
+  if (pathEl) pathEl.textContent = s.data_dir || "—";
+  const status = $("migrateStatus");
+  if (status) status.classList.toggle("hidden", !state.migrating);
+  const changeBtn = $("changeDataDirBtn");
+  const resetBtn = $("resetDataDirBtn");
+  const openBtn = $("openDataDirBtn");
+  if (changeBtn) changeBtn.disabled = state.migrating;
+  if (resetBtn) resetBtn.disabled = state.migrating || !!s.data_dir_is_default;
+  if (openBtn) openBtn.disabled = state.migrating;
+}
+
 async function loadSettings() {
   if (!invoke) return;
   try {
@@ -695,9 +997,19 @@ async function loadSettings() {
     $("collectorDot").classList.toggle("off", !s.collector_alive);
     const ri = $("retentionInput");
     if (document.activeElement !== ri) ri.value = String(s.retention_days || 0);
+
+    $("limitsSwitch").setAttribute("aria-checked", s.limits_enabled ? "true" : "false");
+    $("sedentarySwitch").setAttribute("aria-checked", s.sedentary_enabled ? "true" : "false");
+    const sm = $("sedentaryMinutes");
+    if (document.activeElement !== sm) sm.value = String(s.sedentary_minutes || 60);
+    $("updateCheckSwitch").setAttribute("aria-checked", s.update_check ? "true" : "false");
     $("aboutVersion").textContent = s.version || "—";
-    $("dataDirPath").textContent = s.data_dir || "—";
+
+    renderLimits();
+    renderUpdateStatus();
+    renderDataDirState();
     renderNotice();
+    if (state.view === "settings" && state.settingsSection === "limits") loadLimits();
   } catch (e) {
     /* ignore */
   }
@@ -709,9 +1021,14 @@ function switchView(view) {
   $("settingsView").classList.toggle("hidden", view !== "settings");
   $("settingsBtn").classList.toggle("on", view === "settings");
   if (view === "settings") {
+    if (!state.updateDotCleared) {
+      state.updateDotCleared = true;
+      updateSettingsDot();
+    }
     setSettingsSection(state.settingsSection);
     loadSettings();
     loadManageData();
+    loadLimits();
   } else {
     refresh();
   }
@@ -726,6 +1043,11 @@ function setSettingsSection(section) {
   document.querySelectorAll(".settings-section").forEach((el) => {
     el.classList.toggle("hidden", el.dataset.section !== section);
   });
+  if (section === "about" && !state.aboutDotCleared) {
+    state.aboutDotCleared = true;
+    updateSettingsDot();
+  }
+  if (section === "limits") loadLimits();
   if (section === "apps") {
     setAppsTab(state.appsTab);
     loadManageData();
@@ -944,6 +1266,114 @@ async function saveCategory() {
   }
 }
 
+function cancelLimitEdit() {
+  state.editingLimitApp = null;
+  $("limitApp").value = "";
+  $("limitMinutes").value = "";
+  $("saveLimitBtn").textContent = "添加限额";
+  $("cancelLimitBtn").classList.add("hidden");
+  showFormError("limitError", "");
+  closeLimitAppMenu();
+}
+
+function editLimit(app) {
+  const list = (state.limitsData && state.limitsData.limits) || [];
+  const l = list.find((x) => x.app === app);
+  if (!l) return;
+  state.editingLimitApp = app;
+  $("limitApp").value = l.app;
+  $("limitMinutes").value = String(l.daily_minutes);
+  $("saveLimitBtn").textContent = "保存修改";
+  $("cancelLimitBtn").classList.remove("hidden");
+  showFormError("limitError", "");
+  closeLimitAppMenu();
+  $("limitApp").focus();
+}
+
+async function saveLimit() {
+  if (!invoke) return;
+  showFormError("limitError", "");
+  const app = $("limitApp").value.trim().toLowerCase();
+  const raw = $("limitMinutes").value.trim();
+  if (!app || !/^[a-z0-9._\- ]+\.exe$/i.test(app)) {
+    showFormError("limitError", "请输入应用 exe 名，例如 chrome.exe");
+    return;
+  }
+  const minutes = Number(raw);
+  if (!raw || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+    showFormError("limitError", "每日分钟数需为 1–1440 的整数");
+    return;
+  }
+  const editing = state.editingLimitApp;
+  const btn = $("saveLimitBtn");
+  btn.disabled = true;
+  try {
+    if (editing && editing !== app) {
+      await invoke("delete_app_limit", { app: editing });
+    }
+    await invoke("save_app_limit", { app, daily_minutes: minutes });
+    toast(editing ? "限额已更新" : "已添加每日应用限额");
+    state.editingLimitApp = null;
+    $("limitApp").value = "";
+    $("limitMinutes").value = "";
+    $("saveLimitBtn").textContent = "添加限额";
+    $("cancelLimitBtn").classList.add("hidden");
+    closeLimitAppMenu();
+    await loadLimits();
+    refresh();
+  } catch (e) {
+    showFormError("limitError", errorText(e));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveSedentary() {
+  if (!invoke) return;
+  showFormError("sedentaryError", "");
+  const raw = $("sedentaryMinutes").value.trim();
+  const minutes = Number(raw);
+  if (!raw || !Number.isInteger(minutes) || minutes < 15 || minutes > 240) {
+    showFormError("sedentaryError", "连续使用分钟数需为 15–240 的整数");
+    return;
+  }
+  const btn = $("saveSedentaryBtn");
+  const enabled = $("sedentarySwitch").getAttribute("aria-checked") === "true";
+  btn.disabled = true;
+  try {
+    await invoke("set_sedentary", { enabled, minutes });
+    toast("久坐提醒设置已保存");
+    await loadSettings();
+  } catch (e) {
+    showFormError("sedentaryError", errorText(e));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runDataMigration(cmd) {
+  if (!invoke || state.migrating) return;
+  state.migrating = true;
+  renderDataDirState();
+  try {
+    const res = await invoke(cmd);
+    if (res && (res.canceled || res.cancelled)) return;
+    if (res && res.ok === false) {
+      toast("迁移失败：" + (res.error || "未知错误"));
+      return;
+    }
+    toast("数据目录已迁移到 " + ((res && res.data_dir) || ""));
+    await loadSettings();
+    await loadLimits();
+    refresh();
+  } catch (e) {
+    toast("迁移失败：" + errorText(e));
+  } finally {
+    state.migrating = false;
+    renderDataDirState();
+  }
+}
+
 function bindSettingsEvents() {
   $("themeSelect").addEventListener("change", async () => {
     if (!invoke) return;
@@ -1133,8 +1563,211 @@ function bindSettingsEvents() {
     $("saveCatBtn").textContent = "保存分类";
     showFormError("catError", "");
   });
-  $("openDataDirBtn").addEventListener("click", async () => {
+  $("limitsSwitch").addEventListener("click", async () => {
     if (!invoke) return;
+    const next = $("limitsSwitch").getAttribute("aria-checked") !== "true";
+    try {
+      await invoke("set_limits_enabled", { enabled: next });
+      await loadSettings();
+      await loadLimits();
+      toast(next ? "已开启每日应用限额" : "已关闭每日应用限额（配置保留）");
+    } catch (e) {
+      toast("操作失败：" + errorText(e));
+      loadSettings();
+    }
+  });
+  $("saveLimitBtn").addEventListener("click", saveLimit);
+  const limitAppInput = $("limitApp");
+  limitAppInput.addEventListener("focus", () => {
+    if ($("limitAppMenu").classList.contains("hidden")) openLimitAppMenu(false);
+  });
+  limitAppInput.addEventListener("click", () => {
+    if ($("limitAppMenu").classList.contains("hidden")) openLimitAppMenu(false);
+  });
+  limitAppInput.addEventListener("input", () => {
+    state.limitAppShowAll = false;
+    state.limitAppActive = -1;
+    openLimitAppMenu(false);
+  });
+  limitAppInput.addEventListener("keydown", (ev) => {
+    const menu = $("limitAppMenu");
+    const hidden = menu.classList.contains("hidden");
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (hidden) {
+        openLimitAppMenu(false);
+        moveLimitAppActive(1);
+      } else {
+        moveLimitAppActive(1);
+      }
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      if (hidden) {
+        openLimitAppMenu(false);
+        moveLimitAppActive(-1);
+      } else {
+        moveLimitAppActive(-1);
+      }
+    } else if (ev.key === "Enter") {
+      if (!hidden) {
+        ev.preventDefault();
+        const apps = filteredLimitApps();
+        if (state.limitAppActive >= 0 && apps[state.limitAppActive]) {
+          selectLimitApp(apps[state.limitAppActive].app);
+        } else if (apps.length === 1) {
+          selectLimitApp(apps[0].app);
+        } else {
+          closeLimitAppMenu();
+        }
+      }
+    } else if (ev.key === "Escape") {
+      if (!hidden) {
+        ev.preventDefault();
+        closeLimitAppMenu();
+      }
+    } else if (ev.key === "Tab") {
+      closeLimitAppMenu();
+    }
+  });
+  $("limitAppClear").addEventListener("mousedown", (ev) => {
+    ev.preventDefault();
+  });
+  $("limitAppClear").addEventListener("click", () => {
+    limitAppInput.value = "";
+    state.limitAppShowAll = true;
+    state.limitAppActive = -1;
+    showFormError("limitError", "");
+    limitAppInput.focus();
+    openLimitAppMenu(true);
+  });
+  $("limitAppToggle").addEventListener("click", () => {
+    const menu = $("limitAppMenu");
+    if (menu.classList.contains("hidden")) {
+      openLimitAppMenu(true);
+      limitAppInput.focus();
+    } else {
+      closeLimitAppMenu();
+    }
+  });
+  $("limitAppMenu").addEventListener("mousedown", (ev) => {
+    ev.preventDefault();
+  });
+  $("limitAppMenu").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-app]");
+    if (btn) selectLimitApp(btn.dataset.app);
+  });
+  document.addEventListener("click", (ev) => {
+    const menu = $("limitAppMenu");
+    if (!menu || menu.classList.contains("hidden")) return;
+    const t = ev.target;
+    if (t && t.closest && (t.closest(".limit-app-field") || t.closest("#limitAppMenu"))) return;
+    closeLimitAppMenu();
+  });
+  window.addEventListener(
+    "scroll",
+    (ev) => {
+      const menu = $("limitAppMenu");
+      if (!menu || menu.classList.contains("hidden")) return;
+      if (ev.target && ev.target.nodeType === 1 && menu.contains(ev.target)) return;
+      const input = $("limitApp");
+      const r = input.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > window.innerHeight) closeLimitAppMenu();
+      else positionLimitAppMenu();
+    },
+    true
+  );
+  window.addEventListener("resize", () => {
+    const menu = $("limitAppMenu");
+    if (menu && !menu.classList.contains("hidden")) positionLimitAppMenu();
+  });
+  $("limitMinutes").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      saveLimit();
+    }
+  });
+  $("cancelLimitBtn").addEventListener("click", cancelLimitEdit);
+  $("limitsList").addEventListener("click", async (ev) => {
+    if (!invoke) return;
+    const editBtn = ev.target.closest("[data-limit-edit]");
+    if (editBtn) {
+      editLimit(editBtn.dataset.limitEdit);
+      return;
+    }
+    const delBtn = ev.target.closest("[data-limit-del]");
+    if (!delBtn) return;
+    const app = delBtn.dataset.limitDel;
+    try {
+      await invoke("delete_app_limit", { app });
+      if (state.editingLimitApp === app) cancelLimitEdit();
+      toast("限额已删除");
+      await loadLimits();
+      refresh();
+    } catch (e) {
+      toast("删除失败：" + errorText(e));
+    }
+  });
+  $("sedentarySwitch").addEventListener("click", async () => {
+    if (!invoke) return;
+    const next = $("sedentarySwitch").getAttribute("aria-checked") !== "true";
+    const minutes = (state.settings && state.settings.sedentary_minutes) || 60;
+    try {
+      await invoke("set_sedentary", { enabled: next, minutes });
+      await loadSettings();
+      toast(next ? "已开启久坐提醒" : "已关闭久坐提醒");
+    } catch (e) {
+      toast("操作失败：" + errorText(e));
+      loadSettings();
+    }
+  });
+  $("saveSedentaryBtn").addEventListener("click", saveSedentary);
+  $("changeDataDirBtn").addEventListener("click", () => runDataMigration("choose_data_dir"));
+  $("resetDataDirBtn").addEventListener("click", () => runDataMigration("restore_default_data_dir"));
+  $("updateCheckSwitch").addEventListener("click", async () => {
+    if (!invoke) return;
+    const next = $("updateCheckSwitch").getAttribute("aria-checked") !== "true";
+    try {
+      await invoke("set_update_check", { enabled: next });
+      await loadSettings();
+      toast(next ? "已开启自动检查更新" : "已关闭自动检查更新");
+    } catch (e) {
+      toast("操作失败：" + errorText(e));
+      loadSettings();
+    }
+  });
+  $("checkUpdateBtn").addEventListener("click", async () => {
+    if (!invoke) return;
+    const u = state.settings && state.settings.update;
+    if (u && u.checking) return;
+    if (state.settings) {
+      state.settings.update = { ...(u || {}), checking: true, last_error: "" };
+      renderUpdateStatus();
+    }
+    try {
+      const res = await invoke("check_update");
+      if (state.settings && res && res.update) state.settings.update = res.update;
+      renderUpdateStatus();
+      await loadSettings();
+      if (res && res.ok && res.update && res.update.has_update) {
+        toast(`发现新版本 v${res.update.latest_version}`);
+      }
+    } catch (e) {
+      toast("检查更新失败：" + errorText(e));
+      await loadSettings();
+    }
+  });
+  $("releaseLink").addEventListener("click", async (ev) => {
+    ev.preventDefault();
+    if (!invoke) return;
+    try {
+      await invoke("open_release_page");
+      toast("正在用系统默认浏览器打开 Release 页面");
+    } catch (e) {
+      toast("打开失败：" + errorText(e));
+    }
+  });
+  $("openDataDirBtn").addEventListener("click", async () => {
+    if (!invoke || state.migrating) return;
     try {
       await invoke("open_data_dir");
     } catch (e) {

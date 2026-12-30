@@ -88,8 +88,17 @@
     Delete "$DESKTOP\ScreenTime.lnk"
     Delete "$DESKTOP\屏幕使用时间.lnk"
     Delete "$DESKTOP\屏幕使用时间面板.lnk"
+    ; Notification AUMID registration is removed for both keep/delete data.
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\com.liyi.screentime"
     ${If} $DeleteAppDataCheckboxState = 1
+      ; Delete custom data root (read pointer first), default data root,
+      ; pointer registry key and WebView2 caches.
+      ReadRegStr $0 HKCU "Software\ScreenTime" "DataDir"
       RMDir /r "$LOCALAPPDATA\ScreenTimeData"
+      ${If} $0 != ""
+        RMDir /r "$0"
+      ${EndIf}
+      DeleteRegKey HKCU "Software\ScreenTime"
       RMDir /r "$LOCALAPPDATA\com.liyi.screentime"
       RMDir /r "$APPDATA\com.liyi.screentime"
     ${EndIf}

@@ -148,25 +148,38 @@ fn app_data_dirs() -> [PathBuf; 2] {
     [local, roaming]
 }
 
-fn spawn_finalizer() {
+fn spawn_finalizer(custom_data_dir: &Path) {
     let ps = std::env::var_os("TEMP")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     let script = ps.join(format!("screentime_uninstall_{}.cmd", std::process::id()));
     let body = "@echo off\r\n\
+                set \"TARGET=%~1\"\r\n\
+                set /a N=0\r\n\
+                :loop\r\n\
+                set /a N+=1\r\n\
+                if exist \"%TARGET%\" rmdir /s /q \"%TARGET%\" 2>nul\r\n\
+                if exist \"%LOCALAPPDATA%\\ScreenTimeData\" rmdir /s /q \"%LOCALAPPDATA%\\ScreenTimeData\" 2>nul\r\n\
+                if exist \"%LOCALAPPDATA%\\com.liyi.screentime\" rmdir /s /q \"%LOCALAPPDATA%\\com.liyi.screentime\" 2>nul\r\n\
+                if exist \"%APPDATA%\\com.liyi.screentime\" rmdir /s /q \"%APPDATA%\\com.liyi.screentime\" 2>nul\r\n\
+                if %N% GEQ 20 goto done\r\n\
+                if exist \"%TARGET%\" goto wait\r\n\
+                if exist \"%LOCALAPPDATA%\\ScreenTimeData\" goto wait\r\n\
+                if exist \"%LOCALAPPDATA%\\com.liyi.screentime\" goto wait\r\n\
+                if exist \"%APPDATA%\\com.liyi.screentime\" goto wait\r\n\
+                goto done\r\n\
+                :wait\r\n\
                 ping 127.0.0.1 -n 2 >nul\r\n\
-                for /l %%i in (1,1,20) do (\r\n\
-                  rmdir /s /q \"%LOCALAPPDATA%\\ScreenTimeData\" 2>nul\r\n\
-                  rmdir /s /q \"%LOCALAPPDATA%\\com.liyi.screentime\" 2>nul\r\n\
-                  rmdir /s /q \"%APPDATA%\\com.liyi.screentime\" 2>nul\r\n\
-                  if not exist \"%LOCALAPPDATA%\\ScreenTimeData\" if not exist \"%LOCALAPPDATA%\\com.liyi.screentime\" if not exist \"%APPDATA%\\com.liyi.screentime\" goto done\r\n\
-                  ping 127.0.0.1 -n 2 >nul\r\n\
-                )\r\n\
+                goto loop\r\n\
                 :done\r\n\
                 del /f /q \"%~f0\"\r\n";
     if std::fs::write(&script, body).is_ok() {
         let mut cmd = std::process::Command::new("cmd.exe");
-        cmd.args(["/c", script.to_string_lossy().as_ref()]);
+        cmd.args([
+            "/c",
+            script.to_string_lossy().as_ref(),
+            custom_data_dir.to_string_lossy().as_ref(),
+        ]);
         cmd.creation_flags(CREATE_NO_WINDOW);
         let _ = cmd.spawn();
     }
@@ -185,7 +198,7 @@ fn purge_data_if_requested(keep_data: bool, data_dir: &Path, app_dirs: &[PathBuf
         clean &= remove_dir_if_exists(dir);
     }
     if !clean {
-        spawn_finalizer();
+        spawn_finalizer(data_dir);
     }
     clean
 }
@@ -193,6 +206,10 @@ fn purge_data_if_requested(keep_data: bool, data_dir: &Path, app_dirs: &[PathBuf
 pub fn uninstall_cli(keep_data: bool) -> bool {
     remove_shortcuts();
     remove_autostart_values();
+    crate::notify::unregister_aumid();
+    if !keep_data {
+        paths::clear_pointer();
+    }
     purge_data_if_requested(keep_data, &paths::data_dir(), &app_data_dirs())
 }
 
@@ -200,8 +217,10 @@ pub fn uninstall_running(app: &AppHandle, keep_data: bool) {
     paths::log("uninstall requested by installer");
     remove_shortcuts();
     remove_autostart_values();
+    crate::notify::unregister_aumid();
     if !keep_data {
-        spawn_finalizer();
+        paths::clear_pointer();
+        spawn_finalizer(&paths::data_dir());
     }
     let _ = app.exit(0);
 }

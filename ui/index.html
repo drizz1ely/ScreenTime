@@ -11,14 +11,14 @@
 <div class="app">
   <header class="topbar">
     <div class="brand">
-      <div class="brand-icon"></div>
+      <img class="brand-icon" src="app-logo.png" alt="">
       <div>
         <h1>屏幕使用时间</h1>
         <p id="statusLine">正在读取本机数据…</p>
       </div>
     </div>
     <div class="top-actions">
-      <button id="settingsBtn" class="chip">设置</button>
+      <button id="settingsBtn" class="chip">设置<span id="settingsDot" class="red-dot hidden" aria-label="发现新版本"></span></button>
     </div>
   </header>
 
@@ -143,9 +143,10 @@
         <nav id="settingsNav" aria-label="设置分区">
           <button class="nav-item active" data-section="general">通用</button>
           <button class="nav-item" data-section="capture">采集与通知</button>
+          <button class="nav-item" data-section="limits">提醒与限时</button>
           <button class="nav-item" data-section="data">数据</button>
           <button class="nav-item" data-section="apps">应用管理</button>
-          <button class="nav-item" data-section="about">关于</button>
+          <button class="nav-item" data-section="about">关于<span id="aboutDot" class="red-dot hidden" aria-label="发现新版本"></span></button>
         </nav>
       </aside>
       <section class="settings-content" aria-live="polite">
@@ -169,7 +170,7 @@
               <button id="pauseSwitch" class="switch" role="switch" aria-checked="true" aria-label="采集状态"><i></i></button>
             </div>
             <div class="setting-row">
-              <div class="setting-label"><b>开机自启</b><span>登录 Windows 后自动在托盘启动（仅写入一个启动项；移动程序位置后需重新开启）。</span></div>
+              <div class="setting-label"><b>开机自启</b><span>登录 Windows 后自动在托盘启动（仅写入一个启动项；全新安装的安装版首次启动默认开启）。</span></div>
               <button id="autostartSwitch" class="switch" role="switch" aria-checked="false" aria-label="开机自启"><i></i></button>
             </div>
           </div>
@@ -178,13 +179,59 @@
         <div class="settings-section hidden" data-section="capture">
           <div class="group-card">
             <div class="setting-row">
-              <div class="setting-label"><b>采集窗口标题</b><span>默认关闭；开启后只在本机 sessions 表保存窗口标题，用于会话明细与导出，不联网。</span></div>
+              <div class="setting-label"><b>采集窗口标题</b><span>默认关闭；开启后只在本机 sessions 表保存窗口标题，用于会话明细与导出，仅保存在本机。</span></div>
               <button id="titleCaptureSwitch" class="switch" role="switch" aria-checked="false" aria-label="采集窗口标题"><i></i></button>
             </div>
             <div class="setting-row">
               <div class="setting-label"><b>暂停通知采集</b><span>停止读取系统通知库，历史通知保留；不影响时长统计。</span></div>
               <button id="notifPauseSwitch" class="switch" role="switch" aria-checked="false" aria-label="暂停通知采集"><i></i></button>
             </div>
+          </div>
+        </div>
+
+        <div class="settings-section hidden" data-section="limits">
+          <div class="group-card">
+            <div class="card-subtitle">每日应用限额</div>
+            <div class="setting-row">
+              <div class="setting-label"><b>每日应用限额</b><span>仅在首次超过限额及之后每累计 30 分钟发 Windows 通知，不关闭或阻止应用；按当日前台时长统计，跨天重置。</span></div>
+              <button id="limitsSwitch" class="switch" role="switch" aria-checked="false" aria-label="每日应用限额"><i></i></button>
+            </div>
+            <div id="limitsList" class="manage-list limit-list"></div>
+            <div class="limit-form-wrap">
+              <div class="card-subtitle">添加限额</div>
+              <div class="inline-form limit-form">
+                <div class="limit-app-field">
+                  <input id="limitApp" class="input" placeholder="应用 exe 名，如 chrome.exe" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="limitAppMenu">
+                  <button type="button" id="limitAppClear" class="combo-clear" aria-label="清空应用" title="清空" tabindex="-1">
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2L2 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg>
+                  </button>
+                  <button type="button" id="limitAppToggle" class="combo-toggle" aria-label="选择已记录应用" tabindex="-1">
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+                  </button>
+                </div>
+                <input id="limitMinutes" class="input" type="number" min="1" max="1440" step="1" placeholder="分钟" aria-label="每日分钟数">
+                <span class="unit">分钟</span>
+                <button id="saveLimitBtn" class="btn primary">添加限额</button>
+                <button id="cancelLimitBtn" class="btn hidden">取消编辑</button>
+              </div>
+              <p id="limitError" class="form-error hidden" role="alert"></p>
+            </div>
+          </div>
+          <div class="group-card">
+            <div class="card-subtitle">久坐提醒</div>
+            <div class="setting-row">
+              <div class="setting-label"><b>久坐提醒</b><span>连续使用达到设定时长后提醒，随后重新计时；空闲满 5 分钟、锁屏、休眠或暂停采集时重置。</span></div>
+              <button id="sedentarySwitch" class="switch" role="switch" aria-checked="true" aria-label="久坐提醒"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>连续使用分钟数</b><span>范围 15–240 分钟，默认 60 分钟。</span></div>
+              <div class="inline-form">
+                <input id="sedentaryMinutes" class="input" type="number" min="15" max="240" step="1" value="60" aria-label="久坐提醒分钟数">
+                <span class="unit">分钟</span>
+                <button id="saveSedentaryBtn" class="btn">保存</button>
+              </div>
+            </div>
+            <p id="sedentaryError" class="form-error hidden" role="alert"></p>
           </div>
         </div>
 
@@ -208,8 +255,16 @@
               <button id="backupBtn" class="btn">备份…</button>
             </div>
             <div class="setting-row">
-              <div class="setting-label"><b>数据目录</b><span id="dataDirPath">—</span></div>
-              <button id="openDataDirBtn" class="btn">打开数据目录</button>
+              <div class="setting-label">
+                <b>数据目录</b>
+                <span id="dataDirPath">—</span>
+                <span id="migrateStatus" class="migrate-status hidden"><i class="spinner"></i>正在迁移数据…</span>
+              </div>
+              <div class="inline-form dir-actions">
+                <button id="changeDataDirBtn" class="btn">更改目录…</button>
+                <button id="resetDataDirBtn" class="btn">恢复默认目录</button>
+                <button id="openDataDirBtn" class="btn">打开数据目录</button>
+              </div>
             </div>
           </div>
           <div class="group-card">
@@ -282,7 +337,23 @@
         <div class="settings-section hidden" data-section="about">
           <div class="group-card">
             <div class="setting-row"><div class="setting-label"><b>版本</b><span id="aboutVersion">—</span></div></div>
-            <div class="setting-row"><div class="setting-label"><b>隐私</b><span>所有数据仅保存在本机 SQLite；不联网、无遥测、无账号；窗口标题默认不采集。</span></div></div>
+            <div class="setting-row">
+              <div class="setting-label"><b>自动检查更新</b><span>启动约 10 秒后及每 24 小时匿名检查 GitHub Releases；仅提示，不自动下载或安装。</span></div>
+              <button id="updateCheckSwitch" class="switch" role="switch" aria-checked="true" aria-label="自动检查更新"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>立即检查</b><span id="updateStatus" class="update-status">—</span></div>
+              <div class="inline-form">
+                <a id="releaseLink" class="link-btn hidden" href="#">查看更新</a>
+                <button id="checkUpdateBtn" class="btn primary">立即检查</button>
+              </div>
+            </div>
+          </div>
+          <div class="group-card">
+            <div class="card-subtitle">隐私说明</div>
+            <div class="setting-row">
+              <div class="setting-label"><span>所有数据仅保存在本机 SQLite；仅更新检查联网且匿名可关闭，无遥测、无账号；窗口标题默认不采集。</span></div>
+            </div>
           </div>
         </div>
       </section>
@@ -290,6 +361,7 @@
   </main>
 </div>
 <div class="bar-tooltip" id="barTooltip" role="tooltip" hidden></div>
+<div id="limitAppMenu" class="combo-menu hidden" role="listbox" aria-label="已记录的应用"></div>
 <div class="toast" id="toast" role="status"></div>
 <script src="app.js"></script>
 </body>

@@ -4,7 +4,7 @@ use chrono::{Duration, Local};
 use rusqlite::{params, Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS usage_minute(
@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS app_meta(
 );
 
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS app_limits(
+  app           TEXT PRIMARY KEY,
+  daily_minutes INTEGER NOT NULL CHECK(daily_minutes BETWEEN 1 AND 1440)
+);
 CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS heartbeat(id INTEGER PRIMARY KEY CHECK(id=1), ts TEXT, pid INTEGER, epoch INTEGER);
 
@@ -131,21 +135,41 @@ fn sql_quote_path(path: &Path) -> String {
     path.to_string_lossy().replace('\'', "''")
 }
 
-/// Snapshot the existing DB before a schema migration. Returns the backup path.
-fn backup_before_migration(conn: &Connection) -> rusqlite::Result<PathBuf> {
-    let dir = paths::backups_dir();
-    let _ = std::fs::create_dir_all(&dir);
+/// Snapshot the existing DB into `dir` before a schema migration.
+pub fn backup_before_migration_to(
+    conn: &Connection,
+    dir: &Path,
+    prefix: &str,
+) -> rusqlite::Result<PathBuf> {
+    std::fs::create_dir_all(dir).map_err(|e| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(e.to_string()),
+        )
+    })?;
     let stamp = Local::now().format("%Y%m%d-%H%M%S");
-    let mut path = dir.join(format!("pre-v2-{stamp}.db"));
+    let mut path = dir.join(format!("{prefix}-{stamp}.db"));
     let mut n = 1;
     while path.exists() {
-        path = dir.join(format!("pre-v2-{stamp}-{n}.db"));
+        path = dir.join(format!("{prefix}-{stamp}-{n}.db"));
         n += 1;
     }
     conn.execute_batch(&format!("VACUUM INTO '{}'", sql_quote_path(&path)))?;
     paths::log(&format!("pre-migration backup: {}", path.display()));
     Ok(path)
 }
+
+/// Snapshot the existing DB before a schema migration. Returns the backup path.
+fn backup_before_migration(conn: &Connection, prefix: &str) -> rusqlite::Result<PathBuf> {
+    backup_before_migration_to(conn, &paths::backups_dir(), prefix)
+}
+
+const V3_NEW_TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS app_limits(
+  app           TEXT PRIMARY KEY,
+  daily_minutes INTEGER NOT NULL CHECK(daily_minutes BETWEEN 1 AND 1440)
+);
+"#;
 
 fn migrate_schema(conn: &mut Connection) -> rusqlite::Result<()> {
     let version = schema_version(conn);
@@ -164,6 +188,7 @@ fn migrate_schema(conn: &mut Connection) -> rusqlite::Result<()> {
         tx.execute_batch("ALTER TABLE app_meta ADD COLUMN merged_into TEXT")?;
     }
     tx.execute_batch(V2_NEW_TABLES)?;
+    tx.execute_batch(V3_NEW_TABLES)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -182,7 +207,12 @@ pub fn open() -> rusqlite::Result<Connection> {
 
     let version = schema_version(&conn);
     if existed && version < SCHEMA_VERSION && has_table(&conn, "usage_minute") {
-        backup_before_migration(&conn)?;
+        if version < 2 {
+            backup_before_migration(&conn, "pre-v2")?;
+        }
+        if version < 3 {
+            backup_before_migration(&conn, "pre-v3")?;
+        }
     }
     migrate_schema(&mut conn)?;
     let _ = close_stale_sessions(&conn);
@@ -304,6 +334,118 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> rusqlite::Resul
         params![key, value],
     )?;
     Ok(())
+}
+
+pub fn get_state(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT v FROM state WHERE k=?1",
+        params![key],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+pub fn set_state(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO state(k, v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+pub fn delete_state(conn: &Connection, key: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM state WHERE k=?1", params![key])?;
+    Ok(())
+}
+
+pub fn validate_limit_app(input: &str) -> Result<String, String> {
+    let app = rules::normalize_exe(input);
+    if app.is_empty()
+        || app == ".exe"
+        || app.len() > 120
+        || app.contains(['/', '\\', ' ', '\t', '\n'])
+    {
+        return Err("请输入有效的 exe 名称（例如 chrome.exe）".to_string());
+    }
+    Ok(app)
+}
+
+pub fn validate_limit_minutes(minutes: i64) -> Result<i64, String> {
+    if !(1..=1440).contains(&minutes) {
+        return Err("每日分钟数需为 1–1440 的整数".to_string());
+    }
+    Ok(minutes)
+}
+
+pub fn save_limit(conn: &Connection, app: &str, daily_minutes: i64) -> Result<(String, i64), String> {
+    let app = validate_limit_app(app)?;
+    let daily_minutes = validate_limit_minutes(daily_minutes)?;
+    conn.execute(
+        "INSERT INTO app_limits(app, daily_minutes) VALUES(?1,?2)
+         ON CONFLICT(app) DO UPDATE SET daily_minutes=excluded.daily_minutes",
+        params![app, daily_minutes],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok((app, daily_minutes))
+}
+
+pub fn delete_limit(conn: &Connection, app: &str) -> Result<(), String> {
+    let app = validate_limit_app(app)?;
+    conn.execute("DELETE FROM app_limits WHERE app=?1", params![app])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn list_limits(conn: &Connection) -> Vec<(String, i64)> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT app, daily_minutes FROM app_limits ORDER BY app") {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+            out.extend(rows.flatten());
+        }
+    }
+    out
+}
+
+/// Today's foreground seconds aggregated by rule-mapped canonical app.
+pub fn today_mapped_fg(
+    conn: &Connection,
+    rules: &Rules,
+    day: &str,
+) -> std::collections::HashMap<String, f64> {
+    let mut out = std::collections::HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT app, SUM(fg) FROM usage_minute WHERE day=?1 GROUP BY app",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![day], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+        }) {
+            for (app, fg) in rows.flatten() {
+                if let Some(mapped) = rules.map_app(&app) {
+                    *out.entry(mapped).or_insert(0.0) += fg;
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn history_is_empty(conn: &Connection) -> bool {
+    let total: i64 = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM usage_minute)
+                  + (SELECT COUNT(*) FROM active_minute)
+                  + (SELECT COUNT(*) FROM notifications)
+                  + (SELECT COUNT(*) FROM sessions)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    total == 0
+}
+
+pub fn table_count(conn: &Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap_or(-1)
 }
 
 pub fn exe_of(conn: &Connection, app: &str) -> Option<PathBuf> {
@@ -822,11 +964,105 @@ mod tests {
     }
 
     #[test]
-    fn fresh_schema_is_v2() {
+    fn fresh_schema_is_v3() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate_schema(&mut conn).unwrap();
         assert_eq!(schema_version(&conn), SCHEMA_VERSION);
         assert!(has_table(&conn, "sessions"));
+        assert!(has_table(&conn, "app_limits"));
+    }
+
+    #[test]
+    fn migrates_v2_to_v3_keeps_data_and_is_idempotent() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE usage_minute(ts TEXT NOT NULL, day TEXT NOT NULL, app TEXT NOT NULL, fg REAL NOT NULL DEFAULT 0, bg REAL NOT NULL DEFAULT 0, opens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(ts, app));
+             CREATE TABLE active_minute(ts TEXT PRIMARY KEY, seconds REAL NOT NULL DEFAULT 0);
+             CREATE TABLE notifications(id TEXT PRIMARY KEY, ts TEXT NOT NULL, aumid TEXT, app TEXT, title TEXT, kind TEXT);
+             CREATE TABLE app_meta(app TEXT PRIMARY KEY, display TEXT, exe TEXT, category TEXT, first_seen TEXT, last_seen TEXT, merged_into TEXT);
+             CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT);
+             CREATE TABLE state(k TEXT PRIMARY KEY, v TEXT);
+             CREATE TABLE heartbeat(id INTEGER PRIMARY KEY CHECK(id=1), ts TEXT, pid INTEGER, epoch INTEGER);
+             CREATE TABLE sessions(id INTEGER PRIMARY KEY, app TEXT NOT NULL, title TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, fg_secs REAL NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'win');
+             CREATE TABLE categories(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, color TEXT);
+             CREATE TABLE app_rules(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, pattern TEXT NOT NULL, action TEXT NOT NULL, value TEXT, UNIQUE(kind, pattern));
+             INSERT INTO usage_minute(ts, day, app, fg, bg, opens) VALUES('2026-12-30 09:00','2026-12-30','chrome.exe',120,0,1);
+             INSERT INTO settings(k, v) VALUES('theme','dark');
+             INSERT INTO app_rules(kind, pattern, action, value) VALUES('ignore','bad.exe','ignore',NULL);
+             PRAGMA user_version=2;",
+        )
+        .unwrap();
+        migrate_schema(&mut conn).unwrap();
+        assert_eq!(schema_version(&conn), 3);
+        assert!(has_table(&conn, "app_limits"));
+        let total: f64 = conn
+            .query_row("SELECT SUM(fg) FROM usage_minute", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 120.0);
+        let rule_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM app_rules", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rule_count, 1);
+        // Running migration again is idempotent and keeps data.
+        migrate_schema(&mut conn).unwrap();
+        assert_eq!(schema_version(&conn), 3);
+        let total: f64 = conn
+            .query_row("SELECT SUM(fg) FROM usage_minute", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 120.0);
+    }
+
+    #[test]
+    fn migration_backup_creates_pre_v3_file_and_fails_cleanly() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_schema(&mut conn).unwrap();
+        upsert_usage(&conn, "2026-12-30 09:00", "chrome.exe", 5.0, 0.0, 1).unwrap();
+        let base = std::env::temp_dir().join(format!(
+            "screentime_pre_v3_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let path = backup_before_migration_to(&conn, &base, "pre-v3").unwrap();
+        assert!(path.exists());
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("pre-v3-") && name.ends_with(".db"));
+        let bconn = Connection::open(&path).unwrap();
+        let total: f64 = bconn
+            .query_row("SELECT SUM(fg) FROM usage_minute", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 5.0);
+        drop(bconn);
+        // Backup into a file path must fail rather than silently succeeding.
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        assert!(backup_before_migration_to(&conn, &blocker, "pre-v3").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn limits_validate_upsert_and_today_mapped_fg_uses_rules() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_schema(&mut conn).unwrap();
+        assert_eq!(save_limit(&conn, "Chrome", 90).unwrap(), ("chrome.exe".to_string(), 90));
+        assert_eq!(save_limit(&conn, "chrome.exe", 120).unwrap(), ("chrome.exe".to_string(), 120));
+        assert_eq!(list_limits(&conn), vec![("chrome.exe".to_string(), 120)]);
+        assert!(save_limit(&conn, "chrome.exe", 0).is_err());
+        assert!(save_limit(&conn, "chrome.exe", 1441).is_err());
+        assert!(save_limit(&conn, "   ", 30).is_err());
+
+        upsert_usage(&conn, "2026-12-30 10:00", "a.exe", 40.0, 0.0, 1).unwrap();
+        upsert_usage(&conn, "2026-12-30 10:01", "b.exe", 30.0, 0.0, 1).unwrap();
+        upsert_usage(&conn, "2026-12-30 10:02", "bad.exe", 50.0, 0.0, 1).unwrap();
+        save_rule(&conn, "merge", "a", Some("b")).unwrap();
+        save_rule(&conn, "ignore", "bad", None).unwrap();
+        let rules = Rules::load(&conn);
+        let totals = today_mapped_fg(&conn, &rules, "2026-12-30");
+        assert_eq!(totals.get("b.exe").copied().unwrap_or(0.0), 70.0);
+        assert!(!totals.contains_key("bad.exe"));
+        assert!(!totals.contains_key("a.exe"));
+
+        delete_limit(&conn, "chrome").unwrap();
+        assert!(list_limits(&conn).is_empty());
     }
 
     #[test]

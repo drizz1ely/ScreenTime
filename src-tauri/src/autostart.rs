@@ -124,6 +124,49 @@ pub fn is_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Detect a Tauri NSIS install (has LICENSE + uninstaller) rather than a
+/// portable zip (which only ships ScreenTime.exe and LICENSE).
+/// Also requires a per-user Program Files / LocalAppData style location or
+/// an existing uninstaller in the exe directory.
+pub fn is_installed_build() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    if !dir.join("LICENSE").is_file() {
+        return false;
+    }
+    if dir.join("uninstall.exe").is_file() {
+        return true;
+    }
+    // Tauri NSIS uninstallers are named uninstall.exe, but accept unins*.exe too.
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                name.ends_with(".exe")
+                    && (name.starts_with("unins") || name.starts_with("uninstall"))
+            })
+        })
+        .unwrap_or(false)
+}
+
+pub fn should_enable_first_launch(
+    db_existed: bool,
+    had_pointer: bool,
+    autostart_setting: Option<&str>,
+    history_empty: bool,
+    installed_build: bool,
+) -> bool {
+    !db_existed
+        && !had_pointer
+        && autostart_setting.is_none()
+        && history_empty
+        && installed_build
+}
+
 pub fn enable() -> Result<(), String> {
     let exe = exe_path().ok_or_else(|| "cannot resolve executable path".to_string())?;
     let cmd = format!("\"{}\" --autostart", exe.display());
@@ -136,4 +179,24 @@ pub fn enable() -> Result<(), String> {
 pub fn disable() {
     delete_value(RUN_KEY, VALUE_NAME);
     delete_value(APPROVED_KEY, VALUE_NAME);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_fresh_installed_build_auto_enables_autostart() {
+        assert!(should_enable_first_launch(false, false, None, true, true));
+        // Upgrades with an existing DB never auto-enable.
+        assert!(!should_enable_first_launch(true, false, None, true, true));
+        // Explicitly saved autostart=0 (or =1) blocks auto-enable forever.
+        assert!(!should_enable_first_launch(false, false, Some("0"), true, true));
+        assert!(!should_enable_first_launch(false, false, Some("1"), true, true));
+        // Portable builds are not installed builds.
+        assert!(!should_enable_first_launch(false, false, None, true, false));
+        // Existing history or migrated data pointer blocks auto-enable.
+        assert!(!should_enable_first_launch(false, false, None, false, true));
+        assert!(!should_enable_first_launch(false, true, None, true, true));
+    }
 }

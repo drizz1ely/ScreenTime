@@ -602,6 +602,41 @@ fn rgba_to_png(w: u32, h: u32, rgba: Vec<u8>) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+pub fn message_box_error(title: &str, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let title_w = wide(title);
+    let text_w = wide(text);
+    unsafe {
+        MessageBoxW(
+            0,
+            text_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let op = wide("open");
+    let file = wide(url);
+    let result = unsafe {
+        ShellExecuteW(
+            0,
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if result as usize <= 32 {
+        Err(format!("ShellExecuteW failed: {}", result as usize))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn extract_icon_png(path: &str) -> Option<Vec<u8>> {
     if path.is_empty() {
         return None;

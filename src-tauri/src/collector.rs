@@ -1,4 +1,5 @@
 use crate::db::{self, SessionRow};
+use crate::limits::{LimitTracker, SedentaryTimer};
 use crate::paths;
 use crate::win::{self, CaptureEvent};
 use crate::writer::Batch;
@@ -194,6 +195,18 @@ fn run(shared: Arc<Shared>) {
         .collector_beat
         .store(Local::now().timestamp(), Ordering::Relaxed);
 
+    let initial_rules = shared.rules.read().ok().map(|r| r.clone()).unwrap_or_default();
+    let mut limit_tracker = db::open_readonly()
+        .ok()
+        .map(|c| LimitTracker::load(&c, &initial_rules, &start_day))
+        .unwrap_or_else(|| {
+            LimitTracker::from_parts(false, HashMap::new(), HashMap::new())
+        });
+    let mut sedentary = SedentaryTimer::new(
+        shared.sedentary_enabled.load(Ordering::Relaxed),
+        shared.sedentary_minutes.load(Ordering::Relaxed),
+    );
+
     let mut cache: HashMap<u32, (String, Option<String>, Instant)> = HashMap::new();
     let mut bg_names: HashSet<String> = HashSet::new();
     let mut bg_paths: HashMap<String, String> = HashMap::new();
@@ -218,6 +231,7 @@ fn run(shared: Arc<Shared>) {
                 close_current(&mut current, &mut pending_sessions, last_wall_ms);
                 flush(&shared, &mut acc, &mut pending_sessions, &current, Local::now().timestamp());
                 locked = true;
+                sedentary.reset();
                 last_fg = None;
                 last_tick = Instant::now();
                 last_wall_ms = Local::now().timestamp_millis();
@@ -225,6 +239,7 @@ fn run(shared: Arc<Shared>) {
             }
             Ok(CaptureEvent::Unlock) | Ok(CaptureEvent::Resume) => {
                 locked = false;
+                sedentary.reset();
                 last_fg = None;
                 last_tick = Instant::now();
                 last_wall_ms = Local::now().timestamp_millis();
@@ -253,6 +268,10 @@ fn run(shared: Arc<Shared>) {
             if new_day != old_day {
                 today_frac = 0.0;
                 shared.today_secs.store(0, Ordering::Relaxed);
+                if let Ok(conn) = db::open_readonly() {
+                    let rules = shared.rules.read().ok().map(|r| r.clone()).unwrap_or_default();
+                    limit_tracker = LimitTracker::load(&conn, &rules, &new_day);
+                }
             }
             for app in load_today_apps(&shared, &new_day) {
                 acc.today_apps.insert(app);
@@ -290,10 +309,45 @@ fn run(shared: Arc<Shared>) {
             for app in load_today_apps(&shared, &day) {
                 acc.today_apps.insert(app);
             }
+            if let Ok(conn) = db::open_readonly() {
+                let rules = shared.rules.read().ok().map(|r| r.clone()).unwrap_or_default();
+                limit_tracker = LimitTracker::load(&conn, &rules, &day);
+            }
         }
+
+        if shared.limits_dirty.swap(false, Ordering::Relaxed) {
+            flush(
+                &shared,
+                &mut acc,
+                &mut pending_sessions,
+                &current,
+                Local::now().timestamp(),
+            );
+            let _ = shared.writer.flush();
+            if let Ok(conn) = db::open_readonly() {
+                let rules = shared.rules.read().ok().map(|r| r.clone()).unwrap_or_default();
+                limit_tracker = LimitTracker::load(&conn, &rules, &day);
+            }
+        }
+
+        let sed_enabled = shared.sedentary_enabled.load(Ordering::Relaxed);
+        let sed_minutes = shared.sedentary_minutes.load(Ordering::Relaxed);
+        if shared.sedentary_reset.swap(false, Ordering::Relaxed) {
+            sedentary.reset();
+        }
+        sedentary.configure(sed_enabled, sed_minutes);
 
         let paused = shared.paused.load(Ordering::Relaxed);
         let active = !paused && !locked && win::idle_ms() < 300_000;
+
+        if sedentary.tick(active, dt) {
+            let mins = sedentary.minutes;
+            crate::notify::send(
+                &shared,
+                "久坐提醒",
+                &format!("您已连续使用电脑约 {mins} 分钟，建议起身活动一下。"),
+            );
+        }
 
         let mut fg_app: Option<String> = None;
         let mut fg_hwnd: Option<HWND> = None;
@@ -354,6 +408,32 @@ fn run(shared: Arc<Shared>) {
                     .today_secs
                     .fetch_add(whole as u64, Ordering::Relaxed);
                 today_frac -= whole;
+            }
+            let events = if let Ok(rules) = shared.rules.read() {
+                rules
+                    .map_app(app)
+                    .map(|mapped| limit_tracker.on_foreground(&mapped, dt))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            for ev in events {
+                let name = shared
+                    .rules
+                    .read()
+                    .ok()
+                    .map(|r| r.display_name(&ev.app))
+                    .unwrap_or_else(|| ev.app.clone());
+                crate::notify::send(
+                    &shared,
+                    "应用使用限额提醒",
+                    &format!(
+                        "{} 今日前台已使用 {}，超过设定的 {} 分钟限额。",
+                        name,
+                        crate::dash::fmt_duration(ev.today_seconds),
+                        ev.daily_minutes
+                    ),
+                );
             }
             last_fg = Some(app.clone());
         } else {

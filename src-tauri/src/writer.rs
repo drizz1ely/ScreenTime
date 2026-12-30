@@ -1,8 +1,10 @@
+use crate::datadir;
 use crate::db::{self, PruneCounts, SessionRow};
 use crate::paths;
 use crate::rules::Rule;
 use chrono::Local;
 use rusqlite::Connection;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
@@ -59,6 +61,19 @@ enum WriteCmd {
     CategoryDelete {
         id: i64,
         reply: Sender<Result<(), String>>,
+    },
+    SaveLimit {
+        app: String,
+        daily_minutes: i64,
+        reply: Sender<Result<(String, i64), String>>,
+    },
+    DeleteLimit {
+        app: String,
+        reply: Sender<Result<(), String>>,
+    },
+    MigrateDataDir {
+        target: PathBuf,
+        reply: Sender<Result<PathBuf, String>>,
     },
     Flush(Sender<()>),
     Shutdown(Sender<()>),
@@ -205,6 +220,22 @@ pub fn spawn(mut conn: Connection) -> Writer {
                     let res = db::delete_category(&conn, id);
                     let _ = reply.send(res);
                 }
+                WriteCmd::SaveLimit {
+                    app,
+                    daily_minutes,
+                    reply,
+                } => {
+                    let res = db::save_limit(&conn, &app, daily_minutes);
+                    let _ = reply.send(res);
+                }
+                WriteCmd::DeleteLimit { app, reply } => {
+                    let res = db::delete_limit(&conn, &app);
+                    let _ = reply.send(res);
+                }
+                WriteCmd::MigrateDataDir { target, reply } => {
+                    let res = datadir::migrate(&mut conn, &target);
+                    let _ = reply.send(res);
+                }
                 WriteCmd::Flush(reply) => {
                     let _ = reply.send(());
                 }
@@ -317,6 +348,41 @@ impl Writer {
             .send(WriteCmd::CategoryDelete { id, reply: rtx })
             .map_err(|_| "数据库写入通道已关闭".to_string())?;
         Self::wait(rrx)?
+    }
+
+    pub fn save_limit(&self, app: &str, daily_minutes: i64) -> Result<(String, i64), String> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(WriteCmd::SaveLimit {
+                app: app.to_string(),
+                daily_minutes,
+                reply: rtx,
+            })
+            .map_err(|_| "数据库写入通道已关闭".to_string())?;
+        Self::wait(rrx)?
+    }
+
+    pub fn delete_limit(&self, app: &str) -> Result<(), String> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(WriteCmd::DeleteLimit {
+                app: app.to_string(),
+                reply: rtx,
+            })
+            .map_err(|_| "数据库写入通道已关闭".to_string())?;
+        Self::wait(rrx)?
+    }
+
+    pub fn migrate_data_dir(&self, target: &Path) -> Result<PathBuf, String> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(WriteCmd::MigrateDataDir {
+                target: target.to_path_buf(),
+                reply: rtx,
+            })
+            .map_err(|_| "数据库写入通道已关闭".to_string())?;
+        rrx.recv_timeout(Duration::from_secs(180))
+            .map_err(|_| "数据目录迁移超时".to_string())?
     }
 
     pub fn flush(&self) -> Result<(), String> {
