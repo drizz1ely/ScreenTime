@@ -3,8 +3,8 @@
 > 版本：v1.2（已实现，2027-01-01 同版本 UI 精修定稿，不升版本号）
 > 日期：2026-12-30（2027-01-01 同版本内修订）
 > 产品：ScreenTime 1.2.0 · Windows 10/11 x64 · Tauri 2 + WebView2 · 原生 HTML/CSS/JS（无框架、无 CDN、无外部字体）
-> 业务基线：`docs/SPEC.md`（含第 23 节 v1.2.0 增补）、`README.md`、v1.0.2 改动规划（桌面 `ScreenTime-改动规划-v1.0.2.md`）
-> 说明：本文是 UI/UX 设计规范，不替代 `docs/SPEC.md`（实现/架构规范）。本文位于仓库根目录 `DESIGN.md`，于 2026-12-28 经用户全部确认，2026-12-29 合并 v1.1.0 UI 精修稿并追加确认，2026-12-30 追加 v1.2.0 设计基线并合并 v1.2.0 UI 精修定稿，v1.2.0 功能与 UI 已按本基线实现，2027-01-01 合并 v1.2.0 同版本内 UI 精修定稿（不升版本号）；后续实现以此为实现基线。
+> 业务基线：`docs/PRODUCT.md`、`README.md`、v1.0.2 改动规划（桌面 `ScreenTime-改动规划-v1.0.2.md`）
+> 说明：本文是 UI/UX 设计规范，不替代 `docs/ARCHITECTURE.md` / `docs/DATA.md`（实现/架构规范）。本文位于仓库根目录 `DESIGN.md`，于 2026-12-28 经用户全部确认，2026-12-29 合并 v1.1.0 UI 精修稿并追加确认，2026-12-30 追加 v1.2.0 设计基线并合并 v1.2.0 UI 精修定稿，v1.2.0 功能与 UI 已按本基线实现，2027-01-01 合并 v1.2.0 同版本内 UI 精修定稿（不升版本号）；后续实现以此为实现基线。
 
 ## 0. 决策总表
 
@@ -294,9 +294,9 @@
 - [x] 2026-12-30 追加确认（v1.2.0 UI 精修定稿）：顶栏 `brand-icon` 改用真实应用图标资产（`ui/app-logo.png`，与 `src-tauri/icons/128x128.png` 同源；40×40、11px 圆角与原阴影），删除 CSS 伪元素手绘时钟；设置页移除 `.settings-content` 的 880px max-width，内容区填满右列并与顶栏右边缘对齐；限额列表行加入 40px 应用图标（沿用主面板应用图标机制，缺失用首字母色块），总开关关闭时仅淡化文字/进度/操作按钮不淡化图标，限额列表内边距 4px 18px、添加表单内边距 12px 18px；设置导航「关于」项增加同款 `--danger` 红点（进入设置清顶栏红点、进入「关于」清关于红点），仅红点可见时右侧内边距 28px，窄窗横向导航无红点时无空白 hover 区；「版本与更新」合并方案已回退，保持「版本 / 自动检查更新 / 立即检查」三行；设置分区重排方案未实施，既有 6 分区与设置项不变；不新增色彩 token。
 - [x] 2027-01-01 追加确认（v1.2.0 同版本内 UI 精修定稿，不升版本号）：每次进入设置重置到「通用」分区（不记住上次分区）；「返回面板」左箭头改为 16×16 内联 SVG 图标；关于页新增第 4 行「GitHub 项目」，地址以 12px 小字后行内可点击的中性色链接展示（`target` 由 Rust IPC `open_project_page` 调系统默认浏览器打开）；顶栏「设置」chip 增加 `var(--shadow)` 投影；`#rangeSeg` 改为白色滑块 320ms 滑动过渡并去掉按钮 hover 底色；时间轴提示改为「点击时间筛选」；时间轴动效限定为：点击范围按钮触发整块图表 240ms 淡入 + 液柱 `.water` 400ms 错峰升起（10ms/根、上限 150ms、左→右），点击翻页箭头仅整块淡入，其余场景不触发；柱子选中色改为 `.water::after` 叠层 `opacity 150ms ease-out` 过渡；应用详情展开 220ms / 收起 180ms 高度+淡入淡出；修复点击应用行 hover 闪烁（不整表重建行 DOM）；`prefers-reduced-motion` 下动画延迟归零；不新增色彩 token，不替换 logo/图标资产。
 
-> 后续实现以本文件为 UI 基线；功能与架构口径以 `docs/SPEC.md`（含第 23 节 v1.2.0 增补）与 v1.2.0 规划为准。
+> 后续实现以本文件为 UI 基线；功能与架构口径以 `docs/PRODUCT.md`、`docs/ARCHITECTURE.md`、`docs/DATA.md` 为准。
 
 ## 13. 参考与临时样张
 
 - 样张（未入库，位于临时目录 `screentime-ui\`）：`round1-style.html`（A–C）、`round1b-style.html`（D–G）、`round1c-daisyui.html`（H–K）、`round1d-tremor.html`（L–N）、`round1e-framework7.html`（O–Q）、`round1f-puppertino.html`（R–S）、`round2-tokens.html`（C/T/D/R/M tokens）。
-- 数据来源：`ui-ux-pro-max`（apple-native-experience、Chinese Simplified typography、Productivity Tool/Healthcare/Spatial OS colors、data-dense-dashboard、ux Reduced Motion、gsap hover）；仓库 `docs/SPEC.md`、`ui/style.css`、`ui/index.html`、`ui/app.js`；daisyUI 5 / Tremor 3.18.7 / Framework7 9.4.0 / Puppertino 2.0.0 源码 tokens（仅用于已排除的探索样张）。
+- 数据来源：`ui-ux-pro-max`（apple-native-experience、Chinese Simplified typography、Productivity Tool/Healthcare/Spatial OS colors、data-dense-dashboard、ux Reduced Motion、gsap hover）；仓库 `docs/PRODUCT.md`、`docs/ARCHITECTURE.md`、`docs/DATA.md`、`ui/style.css`、`ui/index.html`、`ui/app.js`；daisyUI 5 / Tremor 3.18.7 / Framework7 9.4.0 / Puppertino 2.0.0 源码 tokens（仅用于已排除的探索样张）。

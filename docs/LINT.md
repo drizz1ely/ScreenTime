@@ -33,7 +33,7 @@ powershell -ExecutionPolicy Bypass -File tools/lint.ps1
 - **CI 门禁**（`.github/workflows/ci.yml`）：Windows runner 上执行 `cargo test` 与 `cargo build --release`；不把 `rustfmt` / `clippy` 设为强制门禁，避免一次性全仓格式重排与历史告警阻塞功能迭代。
 - **JS**：不引入 ESLint/Prettier 依赖；新增/修改 `ui/app.js` 或 `ui/theme-init.js` 后分别用 `node --check` 保证语法正确，风格跟随现有代码（2 空格缩进、分号、双引号为主）。`tools/lint.ps1` 目前只检查 `ui/app.js`，修改 `theme-init.js` 时需单独检查。
 - **Rust**：沿用 `edition = "2021"` 与现有模块风格；提交前建议本地运行 clippy 检查新增代码告警；release 构建需通过且体积不显著膨胀（v1.1.1 基线约 4.9 MB；v1.2.0 新增 `tauri-plugin-notification` 与 WinHTTP 后 release exe 约 5.42 MB，NSIS 安装包约 2.08 MB）。
-- **文档同步**：schema / IPC / 线程模型变更同步更新 `docs/SPEC.md`；UI tokens / 布局 / 状态变更同步更新根目录 `DESIGN.md`。
+- **文档同步**：schema / 采集 / 查询变更同步更新 `docs/DATA.md`，IPC / 线程模型 / 窗口变更同步更新 `docs/ARCHITECTURE.md`，验收状态同步更新 `docs/TESTING.md`；UI tokens / 布局 / 状态变更同步更新根目录 `DESIGN.md`。
 - **v1.2.0 状态**：功能已实现，自动化测试已通过（`cargo test` 共 43 个测试）；发布前人工验收矩阵待执行，未执行项不得声称已验证。
 - **验收**：卸载残留扫描使用 `tools/verify.ps1`；单元测试覆盖 schema 迁移、聚合口径、规则映射、导出转义、时钟跳变与通知解析。v1.2.0 新增覆盖（实现后必须保留）：
   - schema v2→v3 迁移与迁移前 `VACUUM INTO` 备份（`pre-v3-*.db`）；

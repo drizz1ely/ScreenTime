@@ -38,7 +38,7 @@ npx tauri build
 powershell -ExecutionPolicy Bypass -File tools\package-portable.ps1 -Version 1.2.0
 ```
 
-完整的架构、采集算法、数据库结构和 IPC 契约见 [docs/SPEC.md](docs/SPEC.md)；UI 设计系统见 [DESIGN.md](DESIGN.md)。
+产品边界见 [docs/PRODUCT.md](docs/PRODUCT.md)，架构与 IPC 契约见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，采集/存储/查询算法见 [docs/DATA.md](docs/DATA.md)；UI 设计系统见 [DESIGN.md](DESIGN.md)。
 
 ## 为什么是 ScreenTime
 
