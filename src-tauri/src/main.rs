@@ -100,15 +100,39 @@ fn show_panel(app: &AppHandle) {
     show_panel_now(&w, false);
 }
 
-fn schedule_initial_show(app: AppHandle) {
+pub(crate) fn mark_ui_ready(shared: &Arc<Shared>, app: &AppHandle) {
+    if shared.ui_ready.load(Ordering::SeqCst) {
+        return;
+    }
+    let shared = shared.clone();
+    let app = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(60));
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if let Some(w) = handle.get_webview_window("main") {
-                show_panel_now(&w, true);
-            }
-        });
+        // Give WebView2 a moment to commit the first painted frame while the
+        // window is still hidden; showing right after the IPC reply can expose
+        // a blank first frame on cold start.
+        std::thread::sleep(Duration::from_millis(150));
+        let was_ready = shared.ui_ready.swap(true, Ordering::SeqCst);
+        if !was_ready {
+            paths::log("ui ready");
+        }
+        if shared.show_requested.swap(false, Ordering::SeqCst) {
+            let initial = !shared.window_shown.swap(true, Ordering::SeqCst);
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(w) = app2.get_webview_window("main") {
+                    show_panel_now(&w, initial);
+                }
+            });
+        }
+    });
+}
+
+fn schedule_initial_fallback(shared: Arc<Shared>, app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2000));
+        if !shared.ui_ready.load(Ordering::SeqCst) {
+            mark_ui_ready(&shared, &app);
+        }
     });
 }
 
@@ -252,16 +276,13 @@ fn main() {
         }))
         .on_page_load(move |webview, payload| {
             if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Finished) {
-                load_shared.ui_ready.store(true, Ordering::SeqCst);
-                if load_shared.show_requested.swap(false, Ordering::SeqCst) {
-                    load_shared.window_shown.store(true, Ordering::SeqCst);
-                    schedule_initial_show(webview.app_handle().clone());
-                }
-                paths::log("ui ready");
+                paths::log("ui page loaded");
+                schedule_initial_fallback(load_shared.clone(), webview.app_handle().clone());
             }
         })
         .manage(shared.clone())
         .invoke_handler(tauri::generate_handler![
+            api::ui_ready,
             api::dashboard,
             api::system,
             api::icon,
@@ -294,7 +315,8 @@ fn main() {
             api::restore_default_data_dir,
             api::set_update_check,
             api::check_update,
-            api::open_release_page
+            api::open_release_page,
+            api::open_project_page
         ])
         .setup(move |app| {
             let _ = shared.app_handle.set(app.handle().clone());

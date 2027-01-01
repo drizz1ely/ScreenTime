@@ -26,6 +26,14 @@ const state = {
   updateDotCleared: false,
   aboutDotCleared: false,
   loadedOnce: false,
+  thumbTarget: null,
+  firstRefreshDone: false,
+  settingsLoaded: false,
+  readySent: false,
+  waterAnimate: false,
+  chartAnimate: false,
+  barsSig: null,
+  closingDetail: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -182,8 +190,14 @@ async function togglePause(next) {
   }
 }
 
-async function refresh() {
-  if (document.hidden) return;
+function maybeSignalReady() {
+  if (state.readySent || !state.firstRefreshDone || !state.settingsLoaded) return;
+  state.readySent = true;
+  if (invoke) invoke("ui_ready").catch(() => {});
+}
+
+async function refresh(force) {
+  if (document.hidden && !force) return;
   if (!invoke) {
     $("statusLine").textContent = "请在应用窗口中使用（未检测到 Tauri 接口）";
     $("panelView").classList.remove("loading");
@@ -224,11 +238,14 @@ async function refresh() {
   } catch (e) {
     $("panelView").classList.remove("loading");
     $("statusLine").textContent = "读取失败：" + errorText(e).slice(0, 80);
+  } finally {
+    state.firstRefreshDone = true;
+    maybeSignalReady();
   }
 }
 
-async function refreshSystem() {
-  if (document.hidden) return;
+async function refreshSystem(force) {
+  if (document.hidden && !force) return;
   if (!invoke) return;
   try {
     const sys = await invoke("system");
@@ -332,6 +349,30 @@ function hideTooltip() {
   if (tip) tip.hidden = true;
 }
 
+function positionRangeThumb(animate) {
+  const seg = $("rangeSeg");
+  if (!seg) return;
+  const thumb = seg.querySelector(".seg-thumb");
+  const active = seg.querySelector("button.active");
+  if (!thumb || !active) return;
+  if (!active.offsetWidth) return;
+  const w = `${active.offsetWidth}px`;
+  const x = `translateX(${active.offsetLeft}px)`;
+  const target = `${w}|${x}`;
+  if (!animate && state.thumbTarget === target) return;
+  state.thumbTarget = target;
+  if (animate) {
+    thumb.style.width = w;
+    thumb.style.transform = x;
+    return;
+  }
+  thumb.style.transition = "none";
+  thumb.style.width = w;
+  thumb.style.transform = x;
+  void thumb.offsetWidth;
+  thumb.style.transition = "";
+}
+
 function renderDashboard(d) {
   $("rangeLabel").textContent = pageTitle(d);
   $("heroValue").textContent = fmtHero(d.total);
@@ -348,6 +389,7 @@ function renderDashboard(d) {
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
+  positionRangeThumb(false);
 
   renderTimeline(d);
   renderMetrics(d);
@@ -367,7 +409,7 @@ function renderTimeline(d) {
 
   $("timelineHint").textContent = d.sel
     ? `已选 ${selShortLabel(d.sel, d.range)}`
-    : "点击柱子筛选";
+    : "点击时间筛选";
 
   $("prevBtn").disabled = !d.can_prev;
   $("nextBtn").disabled = !d.can_next;
@@ -383,7 +425,7 @@ function renderTimeline(d) {
 
   hideTooltip();
   const maxSeconds = d.range === "today" ? 3600 : 86400;
-  $("bars").innerHTML = buckets.map((bucket, index) => {
+  const barsHtml = buckets.map((bucket, index) => {
     const classes = ["bar"];
     if (bucket.future) classes.push("future");
     else if (bucket.total <= 0) classes.push("zero");
@@ -396,10 +438,42 @@ function renderTimeline(d) {
     const futureAttr = bucket.future ? ' aria-disabled="true"' : "";
     return `<button type="button" class="${classes.join(" ")}" data-index="${index}" aria-label="${escapeHtml(barAria(bucket, d))}" aria-pressed="${d.sel === bucket.key ? "true" : "false"}"${futureAttr}><span class="cup">${water}</span></button>`;
   }).join("");
+  const sig = `${d.range}|${buckets
+    .map((b) => `${b.key}:${b.fg}:${b.opens}:${b.notif}:${b.future ? 1 : 0}:${b.current ? 1 : 0}`)
+    .join(",")}`;
+  const barsEl = $("bars");
+  if (state.barsSig !== sig) {
+    state.barsSig = sig;
+    barsEl.innerHTML = barsHtml;
+  } else {
+    Array.from(barsEl.children).forEach((el, index) => {
+      const bucket = buckets[index];
+      const isSel = !!bucket && d.sel === bucket.key;
+      el.classList.toggle("selected", isSel);
+      el.setAttribute("aria-pressed", isSel ? "true" : "false");
+    });
+  }
 
   $("xAxis").innerHTML = buckets
     .map((bucket) => `<span>${escapeHtml(tickLabel(bucket, d))}</span>`)
     .join("");
+
+  barsEl.classList.remove("water-anim");
+  chart.classList.remove("chart-anim");
+  const animateWater = state.waterAnimate;
+  const animateChart = animateWater || state.chartAnimate;
+  state.waterAnimate = false;
+  state.chartAnimate = false;
+  if (animateWater) {
+    Array.from(barsEl.children).forEach((el, i) => {
+      el.style.setProperty("--water-delay", `${Math.min(i * 10, 150)}ms`);
+    });
+  }
+  if (animateWater || animateChart) {
+    void barsEl.offsetWidth;
+    if (animateWater) barsEl.classList.add("water-anim");
+    chart.classList.add("chart-anim");
+  }
 }
 
 function renderMetrics(d) {
@@ -433,7 +507,6 @@ function renderApps(d) {
   const scrollTop = list.scrollTop;
   const winScroll = window.scrollY;
   list.innerHTML = "";
-  const cap = d.range === "today" ? "当日分时" : d.range === "week" ? "当周每日" : "当月每日";
   d.apps.forEach((a) => {
     const row = document.createElement("button");
     row.className = "app-row";
@@ -460,9 +533,7 @@ function renderApps(d) {
     row.addEventListener("click", () => toggleApp(a.app));
     list.appendChild(row);
     if (state.expanded === a.app) {
-      const det = document.createElement("div");
-      det.className = "app-detail";
-      det.innerHTML = `<div class="detail-cap">${cap}</div><canvas data-app="${escapeHtml(a.app)}"></canvas>`;
+      const det = buildDetailEl(a.app);
       list.appendChild(det);
       requestAnimationFrame(() => {
         const canvas = det.querySelector("canvas");
@@ -510,16 +581,61 @@ async function renderIcons(apps) {
   });
 }
 
+function detailCapText() {
+  const range = state.data ? state.data.range : state.range;
+  return range === "today" ? "当日分时" : range === "week" ? "当周每日" : "当月每日";
+}
+
+function buildDetailEl(app) {
+  const det = document.createElement("div");
+  det.className = "app-detail";
+  det.innerHTML = `<div class="detail-cap">${detailCapText()}</div><canvas data-app="${escapeHtml(app)}"></canvas>`;
+  return det;
+}
+
+function flushDetailClose() {
+  const finish = state.closingDetail;
+  if (finish) finish();
+}
+
 function toggleApp(app) {
+  flushDetailClose();
+  const list = $("appList");
+  if (!list) return;
   if (state.expanded === app) {
+    const det = list.querySelector(".app-detail");
     state.expanded = null;
     state.detail = null;
-  } else {
-    state.expanded = app;
-    state.detail = null;
+    if (!det) return;
+    det.classList.remove("opening");
+    det.style.setProperty("--detail-h", `${det.getBoundingClientRect().height}px`);
+    det.classList.add("closing");
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (state.closingDetail === finish) state.closingDetail = null;
+      if (state.expanded === null) det.remove();
+    };
+    state.closingDetail = finish;
+    det.addEventListener("animationend", finish, { once: true });
+    setTimeout(finish, 260);
+    return;
   }
-  if (state.data) renderApps(state.data);
-  if (state.expanded) loadDetail(app);
+  const row = list.querySelector(`.app-row[data-app="${CSS.escape(app)}"]`);
+  if (!row) return;
+  list.querySelectorAll(".app-detail").forEach((el) => el.remove());
+  state.expanded = app;
+  state.detail = null;
+  const det = buildDetailEl(app);
+  row.insertAdjacentElement("afterend", det);
+  det.style.setProperty("--detail-h", `${det.scrollHeight}px`);
+  det.classList.add("opening");
+  requestAnimationFrame(() => {
+    const canvas = det.querySelector("canvas");
+    if (canvas && state.detail) drawDetail(canvas);
+  });
+  loadDetail(app);
 }
 
 async function loadDetail(app) {
@@ -1012,6 +1128,9 @@ async function loadSettings() {
     if (state.view === "settings" && state.settingsSection === "limits") loadLimits();
   } catch (e) {
     /* ignore */
+  } finally {
+    state.settingsLoaded = true;
+    maybeSignalReady();
   }
 }
 
@@ -1025,10 +1144,11 @@ function switchView(view) {
       state.updateDotCleared = true;
       updateSettingsDot();
     }
-    setSettingsSection(state.settingsSection);
+    setSettingsSection("general");
     loadSettings();
     loadManageData();
     loadLimits();
+    // dbg marker only for settings view
   } else {
     refresh();
   }
@@ -1679,6 +1799,7 @@ function bindSettingsEvents() {
   window.addEventListener("resize", () => {
     const menu = $("limitAppMenu");
     if (menu && !menu.classList.contains("hidden")) positionLimitAppMenu();
+    positionRangeThumb(false);
   });
   $("limitMinutes").addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") {
@@ -1766,6 +1887,16 @@ function bindSettingsEvents() {
       toast("打开失败：" + errorText(e));
     }
   });
+  $("repoLink").addEventListener("click", async (ev) => {
+    ev.preventDefault();
+    if (!invoke) return;
+    try {
+      await invoke("open_project_page");
+      toast("正在用系统默认浏览器打开 GitHub 项目主页");
+    } catch (e) {
+      toast("打开失败：" + errorText(e));
+    }
+  });
   $("openDataDirBtn").addEventListener("click", async () => {
     if (!invoke || state.migrating) return;
     try {
@@ -1782,11 +1913,13 @@ function setRange(range) {
   state.anchor = null;
   state.sel = null;
   state.detail = null;
+  state.waterAnimate = true;
   document.querySelectorAll("#rangeSeg button").forEach((b) => {
     const active = b.dataset.range === range;
     b.classList.toggle("active", active);
     b.setAttribute("aria-selected", active ? "true" : "false");
   });
+  positionRangeThumb(true);
   hideTooltip();
   refresh();
 }
@@ -1802,6 +1935,7 @@ function goPage(delta) {
     state.anchor = d.next_anchor || null;
   }
   state.sel = null;
+  state.chartAnimate = true;
   hideTooltip();
   refresh();
 }
@@ -1900,18 +2034,14 @@ document.addEventListener("DOMContentLoaded", () => {
     sysTimer = setInterval(refreshSystem, 2000);
     settingsTimer = setInterval(loadSettings, 30000);
   };
-  const refreshNow = () => {
+  const refreshNow = (force) => {
     loadSettings();
-    refresh();
-    refreshSystem();
+    refresh(force);
+    refreshSystem(force);
   };
 
-  setTimeout(() => {
-    if (!state.loadedOnce && !document.hidden) $("panelView").classList.add("loading");
-  }, 300);
-
+  refreshNow(true);
   if (!document.hidden) {
-    refreshNow();
     startPolling();
   }
 

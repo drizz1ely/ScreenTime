@@ -612,8 +612,20 @@ pub async fn check_update(
 }
 
 #[tauri::command]
+pub fn ui_ready(app: tauri::AppHandle, state: State<'_, Arc<Shared>>) -> Value {
+    crate::mark_ui_ready(state.inner(), &app);
+    json!({ "ok": true })
+}
+
+#[tauri::command]
 pub fn open_release_page(state: State<'_, Arc<Shared>>) -> Value {
     update::open_release(state.inner(), None);
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+pub fn open_project_page() -> Value {
+    crate::notify::open_url(update::PROJECT_URL);
     json!({ "ok": true })
 }
 

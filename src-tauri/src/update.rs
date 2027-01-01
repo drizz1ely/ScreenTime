@@ -10,6 +10,7 @@ use windows_sys::Win32::Networking::WinHttp::{
 };
 
 pub const RELEASE_URL_FALLBACK: &str = "https://github.com/drizz1ely/ScreenTime/releases/latest";
+pub const PROJECT_URL: &str = "https://github.com/drizz1ely/ScreenTime";
 const API_HOST: &str = "api.github.com";
 const API_PATH: &str = "/repos/drizz1ely/ScreenTime/releases/latest";
 
@@ -442,5 +443,11 @@ mod tests {
         assert!(evaluate_release(pre, "1.2.0").is_err());
         let bad = r#"{"tag_name":"vnext","draft":false,"prerelease":false}"#;
         assert!(evaluate_release(bad, "1.2.0").is_err());
+    }
+
+    #[test]
+    fn project_url_points_to_repo_root() {
+        assert_eq!(PROJECT_URL, "https://github.com/drizz1ely/ScreenTime");
+        assert!(RELEASE_URL_FALLBACK.starts_with(PROJECT_URL));
     }
 }

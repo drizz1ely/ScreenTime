@@ -263,7 +263,8 @@ panic = "abort"
       "visible": false,
       "decorations": true,
       "theme": null,
-      "backgroundColor": "#F2F2F7"
+      "backgroundColor": "#F2F2F7",
+      "additionalBrowserArgs": "--disable-gpu-compositing"
     }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; font-src 'self'"
@@ -290,6 +291,7 @@ panic = "abort"
 - `productName` 使用英文，决定安装包名、默认安装目录和「设置 → 应用」显示名。
 - 窗口标题、界面文案、桌面快捷方式保持中文；v1.2.0 默认宽度由 1180 调整为 1000（高 860、最小 960×620 不变）。
 - `visible: false` 是白屏修复的前提，不能在 `.setup()` 里立即显示。
+- `additionalBrowserArgs: "--disable-gpu-compositing"`：仅对本应用 WebView2 关闭 GPU 合成（软件合成）。根因：Windows WebView2 在冷启动后约 2 秒（与前端首次 2s 系统状态轮询重绘重叠时）偶发丢一帧，整个客户区短暂露出窗口背景色 `#F2F2F7`（浅色闪一下，非整窗白）；该现象在 v1.2.0 旧版同样存在（录屏逐帧对比确认），关闭 GPU 合成后 16/16 次冷启动零闪帧。不影响 CSS 动画/Canvas 绘制，UI 仅本应用窗口生效。
 - `frontendDist` 指向 `ui/`，因此前端不需要打包器。
 - `csp` 自 v1.0.2 起已从 `null` 收紧为明确策略（保留内联样式与 `data:` 图标，`connect-src` 仅允许 Tauri IPC）；v1.2.0 的更新检查在 Rust 侧用 WinHTTP 完成、通知在 Rust 侧发送，**CSP 保持不变**，不放宽 `connect-src`。
 - `bundle.licenseFile` 指向根 `LICENSE`，安装向导显示许可页并由安装 hook 写入 `$INSTDIR\LICENSE`。
@@ -1084,6 +1086,7 @@ AND substr(ts,12,2) = hour
 
 | command | 参数 | 返回/作用 |
 | --- | --- | --- |
+| `ui_ready` | 无 | 前端首次 `dashboard` + `get_settings` 完成后上报首屏数据就绪，Rust 在此时才显示主窗口（`on_page_load` 仅记录页面加载并启动约 2 秒兜底显示，避免启动时先露出骨架/占位再切内容导致闪烁） |
 | `dashboard` | `range: String`, `sel?: String`, `anchor?: String`, `tz_offset?: i32` | 仪表盘完整 JSON + `paused` + `today_secs`；`anchor` 为 `YYYY-MM-DD`，`tz_offset` 当前忽略 |
 | `system` | 无 | CPU/内存快照 |
 | `icon` | `app: String` | data URL（`data:image/png;base64,...`）或空字符串；异步 command，图标提取在 `spawn_blocking` 中执行 |
@@ -1096,6 +1099,7 @@ AND substr(ts,12,2) = hour
 | `set_update_check` | `enabled: bool` | 写 `settings.update_check`（默认 1），启停定时更新检查，返回 `{update_check}` |
 | `check_update` | 无 | 立即手动检查最新版本；返回 `{ok, update, error?}`；失败时 `error` 为错误文案，自动检查不暴露错误 |
 | `open_release_page` | 无 | 用系统默认浏览器打开官方 Release 页面（优先 `update.release_url`，否则 `https://github.com/drizz1ely/ScreenTime/releases/latest`） |
+| `open_project_page` | 无 | 用系统默认浏览器打开项目主页 `https://github.com/drizz1ely/ScreenTime`（关于页「GitHub 项目」链接调用；仅调起系统浏览器，不新增 HTTP 客户端、不改 CSP） |
 | `get_limits` | 无 | 返回 `{enabled, limits:[{app, name, daily_minutes, today_fg_seconds, today_fg_text}], apps:[{app, name}]}`；`apps` 供添加限额时选择 |
 | `set_limits_enabled` | `enabled: bool` | 写 `settings.limits_enabled`（默认 0），返回 `{limits_enabled}` |
 | `save_app_limit` | `app: String`, `daily_minutes: i64` | 校验已记录/合法 exe 名与 1–1440 整数并 upsert `app_limits`；返回 `{app, daily_minutes}`，非法时返回错误字符串 |
@@ -1348,7 +1352,7 @@ const state = {
 ### 11.10 v1.2.0 新增前端行为
 
 - **提醒与限时**：新增分区；每日应用限额总开关默认关，表单校验 1–1440 整数并展示今日累计/限额与删除/编辑；久坐开关默认开、分钟数默认 60（15–240 整数）。保存成功 Toast，非法输入字段下方行内错误；关闭限额总开关不触发通知但保留配置。
-- **关于 / 更新检查**：显示版本 1.2.0、自动检查开关、立即检查按钮、状态（检查中 / 已是最新版本 / 发现新版本 vX.Y.Z +「查看更新」/ 检查失败原因）与隐私文案「仅更新检查联网」；「查看更新」调用 `open_release_page` 用系统浏览器打开；隐私说明不写「不联网」。
+- **关于 / 更新检查**：显示版本 1.2.0、自动检查开关、立即检查按钮、状态（检查中 / 已是最新版本 / 发现新版本 vX.Y.Z +「查看更新」/ 检查失败原因）、第 4 行「GitHub 项目」（小字说明后行内中性色链接 `github.com/drizz1ely/ScreenTime`，点击调用 `open_project_page` 用系统默认浏览器打开）与隐私文案「仅更新检查联网」；「查看更新」调用 `open_release_page` 用系统浏览器打开；隐私说明不写「不联网」。
 - **数据目录迁移**：数据分区显示当前路径（保留可选中文本）、「更改目录…」「恢复默认目录」「打开数据目录」；迁移前校验并提示错误，迁移中按钮禁用并显示「正在迁移数据…」，成功后更新路径并 Toast，失败保留原路径并显示原因；不重载窗口、不重启应用。
 - **设置红点**：发现新版本时顶栏设置按钮显示 `--danger` 红点；进入设置后清除本次运行红点；下次启动仍未升级则再次显示。
 - **窗口宽度**：默认 1000×860，最小 960×620；960–1440 宽度自适应，<980px 双列退化为单列。
@@ -1400,17 +1404,17 @@ const state = {
 
 1. 窗口保持隐藏。
 2. 正常启动时 `show_requested=true`；`--autostart` 时 false。
-3. 监听主 WebView 的 `PageLoadEvent::Finished`。
-4. 设置 `ui_ready=true`。
-5. 如果 `show_requested` 为 true：
+3. 监听主 WebView 的 `PageLoadEvent::Finished`：只记录日志并启动约 2 秒兜底定时器（`schedule_initial_fallback`），不在此设置 `ui_ready`。
+4. 前端 `DOMContentLoaded` 时强制发起首次 `dashboard` + `get_settings`（即使 `document.hidden` 为 true），两者都完成后调用 IPC `ui_ready`。
+5. Rust `ui_ready` → `mark_ui_ready()`：先等约 150ms 让 WebView2 提交首帧，再设置 `ui_ready=true`；如果 `show_requested` 为 true：
    - 设置 `window_shown=true`；
-   - 启动一个线程，sleep 60ms；
    - 通过 `app.run_on_main_thread` 回到主线程；
    - 调用 `show_panel_now(w, initial=true)`。
+   - 若页面加载后约 2 秒仍未收到 `ui_ready`（前端异常兜底），`schedule_initial_fallback` 也会调用 `mark_ui_ready()` 显示窗口。
 6. 首次显示使用 `force_foreground_initial`：`ShowWindow(SW_RESTORE)` + `BringWindowToTop` + `SetForegroundWindow` + `SetFocus`，不做最小化/还原。
    - **不要合成 Alt 键**。`keybd_event(VK_MENU)` 会在部分系统上让 WebView2 的输入/IPC 一直挂起，表现为主线程定时器不执行、滚轮必须点击后才工作。
 7. 先调用 `Webview::show()` 把 WebView2 控制器设为可见，再调用 `Webview::set_focus()`，把键盘焦点从顶层窗口转移到 WebView2 文档。只调用 `WebviewWindow::set_focus()` 只聚焦原生窗口，滚轮和键盘会被顶层窗口吞掉。
-8. `Webview::show()` 会把 `document.hidden` 从 true 变为 false，前端 `visibilitychange` 立即刷新并恢复轮询；不需要额外的自定义事件。
+8. 前端不再依赖 `Webview::show()` 触发 `document.hidden` 变化来开始首次加载：启动时强制加载一次并在数据就绪后上报 `ui_ready`；窗口显示后 `visibilitychange`（若触发）继续承担恢复轮询与刷新。
 9. 托盘/二次启动调用 `show_panel()`：
    - 如果 `ui_ready=false`，只置 `show_requested=true`，不显示；
    - 如果已 ready，才显示；

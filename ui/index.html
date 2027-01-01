@@ -24,7 +24,7 @@
 
   <div id="noticeBar" class="notice hidden" role="status"></div>
 
-  <main id="panelView" class="view">
+  <main id="panelView" class="view loading">
     <div id="skeleton" class="skeleton-wrap" aria-hidden="true">
       <div class="sk sk-hero"></div>
       <div class="sk sk-card"></div>
@@ -43,6 +43,7 @@
           <div class="hero-sub" id="heroSub">—</div>
         </div>
         <div class="seg" id="rangeSeg" role="tablist" aria-label="统计范围">
+          <span class="seg-thumb" aria-hidden="true"></span>
           <button type="button" data-range="today" class="active" role="tab" aria-selected="true">今天</button>
           <button type="button" data-range="week" role="tab" aria-selected="false">本周</button>
           <button type="button" data-range="month" role="tab" aria-selected="false">本月</button>
@@ -57,7 +58,7 @@
           </div>
           <div class="timeline-tools">
             <button type="button" class="return-btn" id="returnBtn">回到今天</button>
-            <span class="muted" id="timelineHint">点击柱子筛选</span>
+            <span class="muted" id="timelineHint">点击时间筛选</span>
           </div>
         </div>
         <div class="timeline-chart range-today" id="timelineChart">
@@ -139,7 +140,7 @@
   <main id="settingsView" class="view hidden">
     <div class="settings-layout">
       <aside class="settings-nav">
-        <button id="backBtn" class="back-btn">← 返回面板</button>
+        <button id="backBtn" class="back-btn"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg><span>返回面板</span></button>
         <nav id="settingsNav" aria-label="设置分区">
           <button class="nav-item active" data-section="general">通用</button>
           <button class="nav-item" data-section="capture">采集与通知</button>
@@ -347,6 +348,9 @@
                 <a id="releaseLink" class="link-btn hidden" href="#">查看更新</a>
                 <button id="checkUpdateBtn" class="btn primary">立即检查</button>
               </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label"><b>GitHub 项目</b><span>如果 ScreenTime 对你有帮助，欢迎到 GitHub 给项目点个 Star · <a id="repoLink" class="repo-link" href="https://github.com/drizz1ely/ScreenTime" target="_blank" rel="noopener">github.com/drizz1ely/ScreenTime</a></span></div>
             </div>
           </div>
           <div class="group-card">
