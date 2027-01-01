@@ -4,9 +4,13 @@
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root 'src-tauri\target\release\ScreenTime.exe'
-if (-not (Test-Path $exe)) {
-    throw "未找到构建产物：$exe（请先运行 npx tauri build 或 cargo build --release）"
+$releaseDir = Join-Path $root 'target\release'
+$files = @('ScreenTime.exe', 'ScreenTimeDaemon.exe')
+foreach ($name in $files) {
+    $path = Join-Path $releaseDir $name
+    if (-not (Test-Path $path)) {
+        throw "未找到构建产物：$path（请先运行 cargo build --release --workspace）"
+    }
 }
 
 $dist = Join-Path $root 'dist'
@@ -15,7 +19,9 @@ $stage = Join-Path $stageRoot 'ScreenTime'
 if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-Copy-Item $exe (Join-Path $stage 'ScreenTime.exe')
+foreach ($name in $files) {
+    Copy-Item (Join-Path $releaseDir $name) (Join-Path $stage $name)
+}
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE')
 
 $zip = Join-Path $dist "ScreenTime_${Version}_x64-portable.zip"
@@ -25,7 +31,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zipStream = [System.IO.File]::Open($zip, [System.IO.FileMode]::Create)
 $archive = New-Object System.IO.Compression.ZipArchive($zipStream, [System.IO.Compression.ZipArchiveMode]::Create)
 try {
-    foreach ($name in @('ScreenTime.exe', 'LICENSE')) {
+    foreach ($name in @('ScreenTime.exe', 'ScreenTimeDaemon.exe', 'LICENSE')) {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $archive,
             (Join-Path $stage $name),
@@ -38,11 +44,11 @@ try {
     $zipStream.Dispose()
 }
 
-# Verify layout: ScreenTime/ScreenTime.exe and ScreenTime/LICENSE
+# Verify layout: ScreenTime/ScreenTime.exe, ScreenTime/ScreenTimeDaemon.exe and ScreenTime/LICENSE
 $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
 try {
     $entries = @($archive.Entries | ForEach-Object { $_.FullName })
-    foreach ($required in @('ScreenTime/ScreenTime.exe', 'ScreenTime/LICENSE')) {
+    foreach ($required in @('ScreenTime/ScreenTime.exe', 'ScreenTime/ScreenTimeDaemon.exe', 'ScreenTime/LICENSE')) {
         if ($entries -notcontains $required) {
             throw "便携包缺少条目：$required（实际：$($entries -join ', ')）"
         }

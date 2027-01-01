@@ -153,7 +153,7 @@ CREATE TABLE IF NOT EXISTS app_limits(
 - `usage_minute`：`INSERT ... ON CONFLICT(ts, app) DO UPDATE SET fg=fg+excluded.fg, bg=bg+excluded.bg, opens=opens+excluded.opens`
 - `active_minute`：同样累加 `seconds`。
 - `app_meta`：首次写入 display/exe/category/first_seen/last_seen；冲突时只更新 `last_seen` 和 `exe`。
-- `app_limits`：按 `app` upsert `daily_minutes`；删除按 `app`。读写都经 writer/只读连接，不从前端直连数据库。
+- `app_limits`：按 `app` upsert `daily_minutes`；删除按 `app`。写入经 UI → 命名管道 → daemon → writer；读取由 UI 打开只读连接直接查询，不从前端直连写库。
 - 规则/分类/保留期清理/导出/备份/恢复等操作经 writer 或受控路径串行执行；规则在读取时映射，仪表盘、应用详情、建议、通知来源、托盘今日总时长、导出统一经 `Rules` 映射（`ignore` 隐藏统计与通知，`merge` → `rename` → `category` 可共存）。
 - 采集线程每 2 秒或累计超过 200 条提交一次事务；锁屏/睡眠/时钟跳变/跨天/退出强制 flush；跨天时先 flush 再重置累加器与当日限额累计基准。
 - 数据目录迁移期间 writer 暂停接收/执行写事务，迁移完成在新数据根重开连接后恢复；写失败只记日志，不阻塞采集循环。
@@ -194,9 +194,9 @@ SELECT COUNT(*) FROM (
 4. 在目标根执行 `VACUUM INTO '<target>\screentime.db'` 生成一致性快照；复制旧根 `backups/`、`logs/`、`icons/`、`tmp/`（忽略临时锁文件与不存在的目录，`tmp` 中系统通知库临时副本可不复制/复制后校验）。
 5. 校验目标库：`PRAGMA integrity_check` 通过、`user_version` 与源库一致、关键表行数一致（至少 `usage_minute`、`active_minute`、`notifications`、`sessions`、`settings`、`app_limits`）；校验失败视为迁移失败。
 6. 写入注册表指针 `HKCU\Software\ScreenTime\DataDir`（恢复默认时删除该值）；关闭旧连接并在目标根重开 writer 连接与只读连接。
-7. 恢复写队列，更新内存 `data_root` 与前端路径展示；不重启应用、不重载窗口。
+7. 恢复写队列，daemon 更新内存 `data_root`，UI 根据迁移响应同步更新自身只读连接的 `data_root`；不重启应用、不重载窗口。
 8. 尝试删除旧数据根；若旧目录因文件占用/权限无法完全删除，在新数据根 `state` 表写入 `pending_cleanup_old_root=<旧路径>`，下次启动时重试删除并在成功后清除该记录（不得在启动时删除当前根）。
-9. 任何在指针/连接切换之前的失败：关闭目标库连接、删除目标根中本次创建的文件与目录（若目标原本为空目录则恢复为空），保留旧数据根、旧指针与旧连接，恢复写队列，返回错误给前端；不丢失原数据。
+9. 任何在指针/连接切换之前的失败：关闭目标库连接、删除目标根中本次创建的文件与目录（若目标原本为空目录则恢复为空），保留旧数据根、旧指针与旧连接，恢复写队列，返回错误给 UI；不丢失原数据。
 10. 迁移完成后的清理失败不回滚（数据已在新根就绪），只保留清理标记并记录日志。
 
 ## 2. 采集设计
@@ -289,7 +289,7 @@ thunder.exe, qbittorrent.exe, idman.exe, utorrent.exe, steam.exe
 
 ### 2.5 自身和系统壳处理
 
-- 自身进程 `ScreenTime.exe` 和 WebView2 子进程不统计。
+- 自身进程 `ScreenTime.exe`、`ScreenTimeDaemon.exe` 及旧版本遗留的 WebView2 子进程不统计。
 - 桌面、任务栏、开始菜单、搜索、输入法、锁屏、登录界面等系统壳不统计。
 - 自身面板显示时不记录自己的前台时长；但“在电脑前”仍然计时（因为用户确实在用电脑）。
 
@@ -355,7 +355,7 @@ thunder.exe, qbittorrent.exe, idman.exe, utorrent.exe, steam.exe
 - 只统计前台使用时长（`usage_minute.fg`），不含后台 `bg`；规则读时映射与仪表盘一致（`ignore` 不统计，`merge` 归并到目标应用，`rename`/`category` 只影响展示名/分类，不改变应用键）。
 - 按自然日累计，跨天清零；同一应用按累计分钟数设置递增阈值：首次超过限额（累计 > `daily_minutes × 60` 秒）立刻通知 1 次，此后每再累计 30 分钟（即依次越过 `daily_minutes + 30k` 分钟，`k = 1, 2, …`）再通知 1 次；不同应用各自独立计数。
 - 启动时从数据库恢复今日各应用累计并换算“下一个尚未越过的阈值”；已经越过的阈值不补发通知。总开关从关到开、规则变更或修改限额分钟数后同样以当前累计为基准，仅对之后新越过的阈值通知。
-- 阈值判断由采集线程按 1 秒 tick 的 `dt` 驱动（并参考 `usage_minute.fg` 的落库累计，避免重启/跨天丢失）；发送通知走 Rust 侧 `tauri-plugin-notification`，不经过前端。
+- 阈值判断由采集线程按 1 秒 tick 的 `dt` 驱动（并参考 `usage_minute.fg` 的落库累计，避免重启/跨天丢失）；发送通知走 daemon 侧 WinRT Toast（`core::notify` 回调注入），不经过 UI。
 - 通知内容：标题「应用使用限额提醒」，正文包含映射后的应用显示名、当日累计前台时长与设定限额；仅发 Windows 原生通知，**不关闭、不阻止、不锁定应用**。通知发送失败只写日志。
 
 ### 2.9 久坐提醒
@@ -554,7 +554,7 @@ C:\Program Files\...\msedge.exe
 
 重要语义：
 
-- 选中仅对当前显示页有效；前端翻页、回到当前、切换范围时清空 `sel`，后端若收到不属于当前页的 `sel` 则按原规则过滤（前端刷新时会检测 `sel` 不在当前页桶中并清除重取）。
+- 选中仅对当前显示页有效；UI 翻页、回到当前、切换范围时清空 `sel`，后端若收到不属于当前页的 `sel` 则按原规则过滤（UI 刷新时会检测 `sel` 不在当前页桶中并清除重取）。
 - 选中会过滤下方指标、应用列表、通知来源与建议窗口（建议传入 `day_from..day_to`）。
 - **不改变 Hero 的总时长**：Hero 始终是当前显示页（当前或历史周期）的总和。
 - Hero 副标题同样使用整页的 `active_text` 和 `total_bg_text`，不与选中时段的指标混用。
@@ -637,7 +637,7 @@ AND substr(ts,12,2) = hour
   - 返回 `mode="hour"`，points 为 `{key: "YYYY-MM-DD HH:00", label, value: fg}`，仅 0/3/6/…/21 时给数字标签；
   - 没有数据的小时补 0。
 
-前端 Canvas 只画前台 `value`，高度 96px（CSS 与绘制同步）。
+应用详情图只画前台 `value`，高度 96px，由 Slint 柱形布局绘制（今天 24 柱、周/月按页内每天补零）。
 
 ## 5. 建议引擎
 

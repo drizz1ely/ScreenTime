@@ -3,6 +3,22 @@
 > 用途：记录各版本的变更、迁移与验证结果。当前实现口径见 [PRODUCT.md](PRODUCT.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[DATA.md](DATA.md)、[INSTALL.md](INSTALL.md)；验收见 [TESTING.md](TESTING.md)。  
 > 发布说明与安装包见 GitHub Releases 及对应版本 tag。
 
+## 未发布 · feat/slint-ui（版本号仍为 1.2.0）
+
+范围：架构迁移 — 从 Tauri 2 + WebView2 单进程改为「常驻后台 daemon + 按需 Slint 原生面板」两进程，产品行为、版本号（1.2.0）与 schema（v3）不变。
+
+### 变更
+
+- 新增 Cargo workspace：`crates/screentime-core`（核心库）、`crates/screentime-daemon`（`ScreenTimeDaemon.exe`）、`crates/screentime-ui`（`ScreenTime.exe`，Slint 1.19 winit 后端 + femtovg 渲染与软件回退）。
+- 移除 `src-tauri/`、Tauri 配置/权限、`ui/` 原生 HTML/CSS/JS 与 npm/Node 构建链；图标资源迁移至 `assets/icons/`，界面品牌图标位于 `crates/screentime-ui/app-logo.png`。
+- 后台 daemon：隐藏 Win32 消息循环窗口 + `Shell_NotifyIconW` 托盘（7 项菜单与动态版本项）、单实例互斥量、采集/通知/更新检查/数据目录迁移/恢复备份自重启、唯一 SQLite 写入者、WinRT Toast 通知（`windows` crate，AUMID 仍为 `com.liyi.screentime`）。
+- 命名管道 IPC（`\\.\pipe\ScreenTimeDaemon`，行分隔 JSON）：UI 纯只读查询直接读 SQLite，写入与运行时状态走管道；恢复备份时 daemon 以 `--restart-after` 自我重启，UI 重连刷新。
+- Slint 面板按 v1.2.0 设计 1:1 还原全部页面与设置 6 分区、三态主题与原生标题栏深色同步、危险操作确认与选择器、原生 Win32 文件/目录对话框、应用图标提取、后台线程处理耗时操作。
+- 保留 v1.2.0 全部行为与边界：`today_fg`、周/月翻页与选中清除、规则读时映射、限额/久坐阈值与通知、更新检查仅提示不下载、数据目录指针与迁移失败回滚、坏指针中文原生错误框、卸载默认保留数据仅勾选/参数删除、AUMID 清理、全新安装版首次默认自启、便携版不自动开启。
+- 新增开发隔离：`SCREENTIME_DATA_DIR` 覆盖数据根并为互斥量/管道/辅助窗口名追加哈希后缀，同时跳过 AUMID 注册与真实指针写入。
+- 打包与 CI：`installer/ScreenTime.nsi` 独立 NSIS 脚本；`tools/package-portable.ps1` 打包 `ScreenTime.exe`、`ScreenTimeDaemon.exe`、`LICENSE`；`tools/lint.ps1`、`tools/verify.ps1`、`.github/workflows/ci.yml` 改为 workspace/原生检查。
+- 验证：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（44 个 core 测试）、`cargo build --release --workspace`；隔离数据目录下 IPC/迁移/备份/恢复自重启与截图实测（详见 `TESTING.md`）。安装包未在本机构建（无 NSIS），记为未验证。
+
 ## v1.2.0
 
 范围：更新检查 / 应用限额 / 久坐提醒 / 数据目录迁移 / 新装默认自启 / 窗口宽度。

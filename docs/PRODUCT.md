@@ -39,7 +39,7 @@
 ### 1.3 平台与前提
 
 - Windows 10/11 x64
-- WebView2 Runtime
+- 原生 Rust + Slint 面板与 Win32 常驻后台（两进程），不依赖 WebView2/Tauri
 - 当前用户安装，不要求管理员权限
 - 系统通知库存在且结构为 Windows WPN 常见结构时，通知统计才生效；不存在时静默跳过
 - 系统缩放比例可能为 100%–200%，窗口和截图相关逻辑必须 DPI 感知
@@ -55,11 +55,11 @@
 - 面板显示真实应用、真实时长、真实打开次数、真实通知数
 - 今天/本周/本月日历范围切换、历史页翻页和柱子过滤正确
 - 设置 6 分区（通用 → 采集与通知 → 提醒与限时 → 数据 → 应用管理 → 关于）；默认窗口 1000×860
-- 关闭窗口后托盘仍采集；托盘菜单可用
+- 关闭面板只退出 UI，后台 daemon 与托盘仍采集；托盘菜单可用
 - 新安装版首次启动默认开启开机自启并写入 HKCU Run；升级、显式关闭过和便携版不自动开启
 - 每日应用限额与久坐提醒按设定触发 Windows 通知，不阻断应用；更新检查默认开启且可关闭，发现新版本只提示不自动下载安装
 - 自定义数据目录可无缝迁移且失败保留原目录；v2→v3 迁移前自动备份
-- 卸载后进程、端口、快捷方式、开始菜单、自启项、数据目录（含自定义目录与指针）、WebView2 缓存、卸载项、安装目录全部为 0
+- 卸载后进程、快捷方式、开始菜单、自启项、数据目录（含自定义目录与指针）、通知 AUMID、卸载项、安装目录全部为 0（旧版本遗留 WebView2 目录亦兜底清理）
 - 连续两轮安装 → 使用 → 卸载不失败
 - 不影响其他常驻程序
 
@@ -83,28 +83,29 @@
 - 点击时间轴过滤指标、应用和通知来源；再次点击取消；翻页、回到当前或切换范围时清除选中。
 - 应用行可展开详情图（周/月按每天补零）。
 - 面板可见时：主数据 5 秒刷新，系统状态 2 秒刷新，设置 30 秒刷新。
-- 面板隐藏到托盘时停止前端轮询；再次显示时立即刷新一次并恢复轮询。
-- 所有前端资源本地化，无 CDN、无外部字体。
-- 支持系统深色模式。
+- 面板最小化时暂停轮询；关闭面板即退出 UI 进程，后台 daemon 继续采集。
+- 原生 Slint 绘制，无 WebView/浏览器、无 CDN、无外部字体。
+- 支持系统/浅色/深色三态主题，并同步原生标题栏深色。
 
 ### 2.3 托盘与窗口
 
 - 左键托盘：显示并聚焦面板。
 - 右键菜单：今日时长、CPU/内存、打开面板、暂停/恢复、开机自启、退出；发现新版本时增加「发现新版本 vX.Y.Z」项（点击用系统默认浏览器打开 Release 页面，升级前一直保留；见 [ARCHITECTURE.md](ARCHITECTURE.md)「更新检查」）。
-- 关闭窗口：隐藏，不退出。
-- 再次启动：单实例转发，只唤起已有面板。
-- `--autostart`：静默启动，不显示面板。
-- `--install-shortcuts`：安装时创建桌面快捷方式后退出。
-- `--uninstall-cleanup [--keep-data]`：卸载时清理快捷方式/自启/通知 AUMID 注册；未带 `--keep-data` 时同时删除当前数据根（默认或自定义）、数据目录指针与 WebView2 缓存；带 `--keep-data` 时保留当前数据根、指针与 WebView2 缓存。
-- `--panel`：兼容参数；转发到已有实例时唤起面板。
+- 关闭面板窗口：退出 UI 进程，后台 daemon 与托盘继续采集。
+- 再次启动面板：单实例向前通信唤起已有面板；后台 daemon 由面板按需拉起（同目录 `ScreenTimeDaemon.exe`）。
+- `--autostart`（daemon）：静默启动后台，不显示面板。
+- `--install-shortcuts`（daemon）：创建指向同目录 `ScreenTime.exe` 的中文桌面快捷方式后退出。
+- `--uninstall-cleanup [--keep-data]`（daemon）：停止运行中的 daemon/UI 并清理快捷方式/自启/通知 AUMID 注册；未带 `--keep-data` 时同时删除当前数据根（默认或自定义）与数据目录指针；带 `--keep-data` 时保留当前数据根、指针与旧版 WebView2 缓存目录。
+- `--export [目录]`（UI）：无头导出全部历史。
+- `--panel`：兼容参数；启动面板并唤起已有实例。
 
 ### 2.4 安装与卸载
 
-- NSIS，currentUser，无需管理员。
-- 默认目录 `%LOCALAPPDATA%\ScreenTime`，安装向导允许改目录。
+- NSIS 独立脚本 `installer/ScreenTime.nsi`，currentUser，无需管理员。
+- 默认目录 `%LOCALAPPDATA%\ScreenTime`，安装向导允许改目录；安装 `ScreenTime.exe` 与 `ScreenTimeDaemon.exe` 两个可执行文件。
 - 桌面快捷方式名称固定为中文「屏幕使用时间.lnk」；安装完成页「创建桌面快捷方式」复选框未勾选时不得创建桌面快捷方式，勾选时只创建中文快捷方式，不得残留英文 `ScreenTime.lnk`。
 - 静默/被动安装（无完成页）默认创建中文桌面快捷方式，传 `/NS` 时不创建快捷方式；`/UPDATE` 保留已有快捷方式。
-- 卸载顺序：停进程（含 WebView2 子进程）→ 清快捷方式/自启/通知 AUMID 注册 → 勾选「删除应用程序数据」时删当前数据根（默认或自定义目录）、数据目录指针与缓存 → 删安装目录（含 `LICENSE`）和卸载项；未勾选时保留当前数据目录、注册表指针与 WebView2 缓存。
+- 卸载顺序：停止运行中的 daemon/UI（含旧版本遗留 WebView2 子进程目录兜底清理）→ 清快捷方式/自启/通知 AUMID 注册 → 勾选「删除应用程序数据」时删当前数据根（默认或自定义目录）与数据目录指针 → 删安装目录（含 `LICENSE`）和卸载项；未勾选时保留当前数据目录、注册表指针与旧版本缓存目录。
 - 卸载后重装是全新数据；覆盖安装保留历史数据。从含旧卸载器的版本升级时，安装向导默认选择「请勿卸载」，避免旧卸载器误删历史数据。
 
 ### 2.5 提醒与限时
@@ -146,7 +147,7 @@
 
 
 - 唯一网络请求是版本更新检查（v1.2.0）：默认开启、可在「设置 → 关于」关闭；匿名 `GET https://api.github.com/repos/drizz1ely/ScreenTime/releases/latest`，仅 `User-Agent: ScreenTime/<版本>` 与 `Accept: application/vnd.github+json`，不发送账号、设备标识、使用数据或查询参数；只读版本信息，不自动下载或安装任何内容。自动检查失败静默，手动检查失败在界面提示。
-- 除更新检查外不包含任何网络请求、遥测、账号、云同步或崩溃上报；前端不发网络请求、不引入 JS 通知能力，CSP 保持收紧不变。
+- 除更新检查外不包含任何网络请求、遥测、账号、云同步或崩溃上报；界面为本地原生 Slint 渲染，不加载任何网页或远程资源，不开放 JS 通知能力。
 - 数据只保存在本机 SQLite（默认 `%LOCALAPPDATA%\ScreenTimeData`，或用户在「设置 → 数据」选择的数据根）；数据目录指针保存在 `HKCU\Software\ScreenTime\DataDir`，安装版与便携版共用。
 - 只读窗口所属进程、进程名、exe 路径、系统空闲时间、CPU/内存。
 - 不读取窗口标题内容、不读取键盘输入、不截屏；窗口标题采集默认关闭且需用户显式开启。
@@ -155,7 +156,7 @@
 - 不需要管理员权限。
 - 不注入 DLL、不挂钩其他进程、不修改系统文件。
 - 安装包未签名；Windows SmartScreen 可能提示。
-- 安装版卸载默认保留当前数据根（默认或自定义）与 WebView2 缓存；仅在卸载确认页勾选「删除应用程序数据」或传 `/DELETEAPPDATA` 时才删除当前数据根、数据目录指针与缓存，历史数据不可恢复。
+- 安装版卸载默认保留当前数据根（默认或自定义）；仅在卸载确认页勾选「删除应用程序数据」或传 `/DELETEAPPDATA` 时才删除当前数据根、数据目录指针与旧版缓存目录，历史数据不可恢复。
 
 ## 4. 已知限制与后续方向
 
@@ -190,7 +191,7 @@
 ## 5. 许可证与署名
 
 - 自 v1.1.0 起项目许可证为 GPL-3.0-only（SPDX：`GPL-3.0-only`）；v1.0.2 及更早版本仍按 MIT 授权。
-- 根目录 `LICENSE` 为 GNU GPL v3.0 官方全文；`package.json` / `package-lock.json` / `src-tauri/Cargo.toml` 同步声明 `GPL-3.0-only`，`README.md` 与 `assets/readme/hero.svg` 同步标识。
-- 分发物合规：NSIS 安装包通过 `bundle.licenseFile` 在安装向导显示许可页，并在安装目录写入 `LICENSE`；便携 zip 包含 `ScreenTime/ScreenTime.exe` 与 `ScreenTime/LICENSE`。
+- 根目录 `LICENSE` 为 GNU GPL v3.0 官方全文；workspace 各 `Cargo.toml`（`[workspace.package] license = "GPL-3.0-only"`）同步声明，`README.md` 与 `assets/readme/hero.svg` 同步标识。
+- 分发物合规：NSIS 安装脚本在安装向导显示根 `LICENSE` 许可页，并在安装目录写入 `LICENSE`；便携 zip 包含 `ScreenTime/ScreenTime.exe`、`ScreenTime/ScreenTimeDaemon.exe` 与 `ScreenTime/LICENSE`。
 - 对应源码通过公开 GitHub 仓库及其版本 tag 提供。
 - 作者/版权：`drizz1ely`；技术标识 `com.liyi.screentime` 不随署名改名（见 `ARCHITECTURE.md` 与 `AGENTS.md`）。

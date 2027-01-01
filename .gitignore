@@ -1,26 +1,22 @@
-# Dependencies
+# Dependencies (legacy)
 node_modules/
-npm-debug.log*
-yarn-error.log*
-pnpm-debug.log*
 
 # Build output
+/target/
 dist/
-src-tauri/target/
 *.exe
 *.msi
-*.nsis.zip
-
-# Tauri generated files
-src-tauri/gen/schemas/
-src-tauri/gen/android/
-src-tauri/gen/apple/
+*.pdb
 
 # Local data and logs
 *.db
 *.db-shm
 *.db-wal
 *.log
+
+# Local cargo home / mirrors (never committed)
+.cargo/
+.cargo-home/
 
 # Editors and OS files
 .vscode/

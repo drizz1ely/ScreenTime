@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="430" viewBox="0 0 1200 430" role="img" aria-labelledby="archTitle archDesc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
   <title id="archTitle">ScreenTime 架构：数据留在本机</title>
-  <desc id="archDesc">Win32 事件驱动采集前台窗口、进程、空闲时间和通知库，经 writer 线程写入本机 SQLite，再由 Tauri IPC 提供给 WebView2 面板。全程不联网、不上传。</desc>
+  <desc id="archDesc">常驻后台以 Win32 事件驱动采集前台窗口、进程、空闲时间和通知库，经 writer 线程写入本机 SQLite；原生 Slint 面板按需启动，只读查询并通过命名管道请求写入与运行时状态。除可关闭的更新检查外不联网、不上传。</desc>
 
   <rect width="1200" height="430" rx="28" fill="#F7F7FB"/>
   <rect x="0.5" y="0.5" width="1199" height="429" rx="27.5" fill="none" stroke="#E6E6EE"/>
 
   <g id="header">
     <text x="64" y="72" font-size="40" font-weight="700" fill="#1C1C1E">它怎么工作</text>
-    <text x="64" y="108" font-size="20" fill="#6E6E73">Win32 采集 → SQLite → WebView2，全程不离开这台电脑。</text>
+    <text x="64" y="108" font-size="20" fill="#6E6E73">Win32 采集 → SQLite → 本机原生面板，全程不离开这台电脑。</text>
 
     <rect x="908" y="48" width="228" height="34" rx="17" fill="#E9F9EE"/>
     <circle cx="926" cy="65" r="4" fill="#34C759"/>
@@ -82,7 +82,7 @@
 
   <g id="panel">
     <rect x="852" y="164" width="260" height="184" rx="18" fill="#FFFFFF" stroke="#E8E8EF"/>
-    <text x="872" y="196" font-size="21" font-weight="700" fill="#1C1C1E">WebView2 面板</text>
+    <text x="872" y="196" font-size="21" font-weight="700" fill="#1C1C1E">Slint 原生面板</text>
 
     <circle cx="877" cy="225" r="4" fill="#5856D6"/>
     <text x="889" y="230" font-size="17" fill="#3A3A3C">时间轴联动</text>
@@ -96,7 +96,7 @@
     <circle cx="877" cy="309" r="4" fill="#34C759"/>
     <text x="889" y="314" font-size="17" fill="#3A3A3C">本地建议</text>
 
-    <text x="872" y="337" font-size="14" fill="#9A9AA0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">Tauri 2 IPC · 5 秒刷新</text>
+    <text x="872" y="337" font-size="14" fill="#9A9AA0" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">只读 SQLite · 命名管道 · 5 秒刷新</text>
   </g>
 
   <g id="privacy">

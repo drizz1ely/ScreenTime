@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
 $root = Split-Path -Parent $PSScriptRoot
-$outDir = Join-Path $root 'src-tauri\icons'
+$outDir = Join-Path $root 'assets\icons'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 function New-Canvas([int]$size) {

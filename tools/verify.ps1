@@ -5,16 +5,15 @@ $desk = [Environment]::GetFolderPath('Desktop')
 $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
 
 Write-Host '=== 1. 进程 ==='
-$procs = @(Get-CimInstance Win32_Process -Filter "Name='ScreenTime.exe'")
+$procs = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('ScreenTime.exe', 'ScreenTimeDaemon.exe') })
 if ($procs.Count -gt 0) {
-    $procs | Select-Object ProcessId, ExecutablePath, CommandLine | Format-List
+    $procs | Select-Object Name, ProcessId, ExecutablePath, CommandLine | Format-List
 } else {
-    Write-Host 'ScreenTime.exe: 0'
+    Write-Host 'ScreenTime.exe / ScreenTimeDaemon.exe: 0'
 }
 $wv = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
     Where-Object { $_.CommandLine -match 'com\.liyi\.screentime' })
 if ($wv.Count -gt 0) { $wv | Select-Object ProcessId, CommandLine | Format-List } else { Write-Host 'ScreenTime WebView2 子进程: 0' }
-Write-Host ('Marvis 进程数: ' + @(Get-Process | Where-Object { $_.ProcessName -like 'Marvis*' }).Count)
 
 Write-Host '=== 2. 端口监听 ==='
 $pids = @($procs | Select-Object -ExpandProperty ProcessId)

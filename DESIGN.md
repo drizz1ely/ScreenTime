@@ -2,9 +2,11 @@
 
 > 版本：v1.2（已实现，2027-01-01 同版本 UI 精修定稿，不升版本号）
 > 日期：2026-12-30（2027-01-01 同版本内修订）
-> 产品：ScreenTime 1.2.0 · Windows 10/11 x64 · Tauri 2 + WebView2 · 原生 HTML/CSS/JS（无框架、无 CDN、无外部字体）
+> 产品：ScreenTime 1.2.0 · Windows 10/11 x64 · 原生 Rust/Slint 1.19 面板 + Win32 常驻后台（无 WebView/HTML/JS、无 CDN、无外部字体）
 > 业务基线：`docs/PRODUCT.md`、`README.md`、v1.0.2 改动规划（桌面 `ScreenTime-改动规划-v1.0.2.md`）
 > 说明：本文是 UI/UX 设计规范，不替代 `docs/ARCHITECTURE.md` / `docs/DATA.md`（实现/架构规范）。本文位于仓库根目录 `DESIGN.md`，于 2026-12-28 经用户全部确认，2026-12-29 合并 v1.1.0 UI 精修稿并追加确认，2026-12-30 追加 v1.2.0 设计基线并合并 v1.2.0 UI 精修定稿，v1.2.0 功能与 UI 已按本基线实现，2027-01-01 合并 v1.2.0 同版本内 UI 精修定稿（不升版本号）；后续实现以此为实现基线。
+>
+> **实现映射（feat/slint-ui 分支）**：视觉/信息架构/文案与本文保持 1:1；实现改为 `crates/screentime-ui/ui/main.slint` 的 Slint 组件（`St` 全局映射本文浅/深色 token、`Card/Btn/Switch/TextField/SelectField/Badge/SectionTitle/SettingRow/NavItem/Ring/VBox` 等），无 HTML/CSS/JS。原生标题栏由系统提供，主题切换通过 `DwmSetWindowAttribute` 同步深色；`dataDirPath` 用只读 `TextInput` 保留可选中文本；确认框/选择器为 Slint 模态覆盖层，文件/目录选择用原生 Win32 对话框；动效按 Slint 控件即时反馈与 `prefers-reduced-motion` 精神简化。设置 6 分区顺序、全部文案、三态主题、危险操作二次确认、红点规则不变。
 
 ## 0. 决策总表
 
@@ -32,10 +34,10 @@
 
 ## 2. 平台惯例（已委托）
 
-- Windows 10/11 x64、WebView2；保留系统原生标题栏与窗口按钮（`tauri.conf.json` 的 `decorations: true` 不动，不引入无边框/Mica）。
-- 主题支持三态：**跟随系统（默认）/ 浅色 / 深色**，在设置页「通用」最上方用下拉选择，即时生效并持久化；选浅/深时同步原生窗口标题栏（Tauri `window.set_theme`），选跟随系统时交回系统并实时响应 `prefers-color-scheme`。
-- 桌面键鼠交互：hover、`:focus-visible`、Esc 关闭对话框；应用窗口内抑制 WebView 默认右键菜单（`contextmenu` 阻止），托盘右键菜单不受影响；不做移动端手势、底部导航、手机布局。
-- 光标与文本选择（v1.1.0）：全局非交互文本使用默认箭头光标（`cursor: default`）并禁止选择（`user-select: none`）；`input` / `textarea` / `[contenteditable="true"]` / `#dataDirPath` 保留文本光标与可选择性；可点击按钮仍使用 `pointer`，禁用按钮使用 `not-allowed`（翻页箭头禁用例外，见 8.2）。
+- Windows 10/11 x64、原生 Slint 窗口（无 WebView）；保留系统原生标题栏与窗口按钮（不引入无边框/Mica）。
+- 主题支持三态：**跟随系统（默认）/ 浅色 / 深色**，在设置页「通用」最上方用下拉选择，即时生效并持久化；选浅/深时同步原生窗口标题栏深色（`DwmSetWindowAttribute`），选跟随系统时读取系统 `AppsUseLightTheme` 并响应变化。
+- 桌面键鼠交互：hover、键盘焦点、Esc/取消关闭对话框；原生窗口无浏览器右键菜单；托盘右键菜单独立；不做移动端手势、底部导航、手机布局。
+- 光标与文本选择（v1.1.0）：全局非交互文本使用默认箭头光标并禁止选择；文本输入框与数据目录只读 `TextInput` 保留文本光标与可选择性；可点击按钮/行使用指针光标，禁用控件降低不透明度（翻页箭头禁用例外，见 8.2）。
 - 窗口默认 1000×860、最小 960×620；内容区在 960–1440 窗口宽度自适应。
 - 原生通知：每日应用限额与久坐提醒使用 Windows 原生通知（AUMID `com.liyi.screentime`，显示名「屏幕使用时间」+ 应用图标），不阻塞、不接管桌面。
 - 系统浏览器：更新检查发现的 Release 链接与关于页 GitHub 项目链接用系统默认浏览器打开（经 Rust IPC 调起系统默认浏览器），不在应用内嵌网页。
@@ -71,10 +73,10 @@
 
 ### 3.2 主题模式与 tokens 选择器
 
-- 主题由 `html[data-theme]` 控制：`system`（默认）/ `light` / `dark`；`color-scheme` 随主题同步。
-- 浅色 tokens：`:root, :root[data-theme="light"]`；深色 tokens：`:root[data-theme="dark"]`，以及 `@media (prefers-color-scheme: dark)` 下的 `:root[data-theme="system"]`。
-- 持久化：`settings.theme`（`system/light/dark`，默认 `system`）；`get_settings` 返回 `theme`，`set_theme` 写入并同步原生标题栏。
-- 启动防闪烁：外部 `ui/theme-init.js` 在 CSS 加载前从 `localStorage` 读取缓存设置 `data-theme`；`get_settings` 返回后以数据库值为准再校准一次。
+- 主题由 Slint 全局 `St.dark` 控制（`system` 默认 / `light` / `dark`）；浅/深色 token 表与 3.1 一致，映射为 `St.*`。
+- 浅色/深色 tokens 均来自本文 3.1（`bg/surface/surface-2/text/text-2/text-3/separator/primary/primary-strong/primary-soft/selection/success/info/danger/danger-ink/shadow/hero 渐变`）。
+- 持久化：`settings.theme`（`system/light/dark`，默认 `system`）；UI 经管道 `set_theme` 写入并同步全局 `St` 与原生标题栏深色。
+- 启动防闪烁：Slint 在加载设置前使用默认浅色 token，`get_settings` 返回后立即应用实际模式与深色标题栏（原生窗口无 WebView 初始化白屏问题）。
 
 ## 4. 字体与字阶（T1 · iOS 系统无衬线精修）
 
@@ -148,7 +150,7 @@
 ### 8.1 应用外壳与导航
 
 - 采用 **顶栏 + 设置内左侧分区**：顶栏保留品牌区与操作区，操作区只保留「设置」chip；退出只保留在托盘右键菜单（避免常驻后台应用在面板内误点退出）；暂停采集、开机自启、数据目录全部收进设置视图。主面板与设置视图在同一窗口内整页切换（不新增路由，不改 5s/2s/30s 轮询与 `visibilitychange` 逻辑）。
-- 顶栏品牌图标使用真实应用图标（2026-12-30 精修定稿）：`<img class="brand-icon" src="app-logo.png" alt="">`，资源与 `src-tauri/icons/128x128.png` 同源（同步为 `ui/app-logo.png`），显示 40×40、11px 圆角并保留 `0 6px 16px rgba(88, 86, 214, 0.35)` 阴影；禁止再用 CSS 伪元素绘制简化时钟。
+- 顶栏品牌图标使用真实应用图标（2026-12-30 精修定稿；Slint 实现为 `Image { source: @image-url("../app-logo.png") }`）：资源与 `assets/icons/128x128.png` 同源（`crates/screentime-ui/app-logo.png`），显示 40×40、11px 圆角并保留 `0 6px 16px rgba(88, 86, 214, 0.35)` 阴影；禁止再用伪元素/矢量近似绘制简化时钟。
 - 顶栏「设置」按钮在发现新版本时显示小红点（使用 `--danger`，不新增 token）；本次运行进入设置后清除顶栏红点，下次启动若仍未升级则再次显示。设置导航「关于」项同时显示同款红点，进入「关于」分区后清除；仅当红点实际可见时该项右侧预留 28px 内边距（默认 12px），避免窄窗横向导航下 hover 出现空白区域。
 - 主面板内容最大宽 1160px 居中，页面内边距 24px。
 - 设置视图为两栏：左侧窄分区导航（约 180–200px）列出 6 个分区——**通用 / 采集与通知 / 提醒与限时 / 数据 / 应用管理 / 关于**，并提供「返回面板」；右侧为分区内容，内容区 `min-width: 0` 填满右列、不设 max-width（2026-12-30 精修移除历史 880px 上限），右边缘与顶栏对齐（≤980px 退化为单列时同样对齐）。顶栏仍保留。
